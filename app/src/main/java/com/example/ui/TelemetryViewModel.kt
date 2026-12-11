@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -80,6 +81,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<TelemetryUiState> = _uiState.asStateFlow()
 
     private val _timeframeFlow = MutableStateFlow(TelemetryTimeframe.LIVE_1M)
+    private val _isAppInForeground = MutableStateFlow(true)
     private var didAutoStartService = false
 
     val liveOscilloscopeSamples: StateFlow<List<BatterySampleEntity>> =
@@ -170,6 +172,10 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     private fun startLiveSamplingLoop() {
         viewModelScope.launch {
             while (isActive) {
+                // Suspend UI sampling loop completely when app is in background (BatteryMonitorService handles background)
+                if (!_isAppInForeground.value) {
+                    _isAppInForeground.first { it }
+                }
                 val state = _uiState.value
                 if (!state.isSamplingPaused) {
                     val useRoot = state.rootInfo.isGranted && state.settings.preferRootProbes
@@ -207,9 +213,13 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun startKernelAndAppPeriodicLoop() {
         viewModelScope.launch {
-            delay(2500L)
+            delay(3000L)
             var tick = 0
             while (isActive) {
+                // Never run heavy dumpsys/kernel/app scans while app is minimized
+                if (!_isAppInForeground.value) {
+                    _isAppInForeground.first { it }
+                }
                 val state = _uiState.value
                 if (!state.isSamplingPaused) {
                     refreshKernelSilent()
@@ -218,8 +228,20 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     tick++
                 }
-                delay(5000L)
+                delay(10_000L)
             }
+        }
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        val changed = _isAppInForeground.value != inForeground
+        _isAppInForeground.value = inForeground
+        if (changed) {
+            AppLogger.info(
+                "Power",
+                if (inForeground) "App foregrounded — live UI telemetry active"
+                else "App backgrounded — paused heavy UI/kernel probes"
+            )
         }
     }
 

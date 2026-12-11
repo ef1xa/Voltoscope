@@ -27,6 +27,7 @@ class TelemetryRepository(context: Context) {
     private val batteryProbe = HardwareBatteryProbe(appContext, rootShell)
     private val kernelProbe = KernelProbe(appContext, rootShell)
     private val appUsageCollector = AppUsageCollector(appContext, rootShell)
+    private var lastPruneAtMs: Long = 0L
 
     fun observeSamplesSince(sinceMs: Long): Flow<List<BatterySampleEntity>> =
         sampleDao.observeSamplesSince(sinceMs)
@@ -92,8 +93,11 @@ class TelemetryRepository(context: Context) {
             activeWakelockCount = kernelSnapshot.activeWakelockCount
         )
         sampleDao.insertSample(entity)
-        val cutoff = snapshot.timestampMs - 24L * 60L * 60L * 1000L
-        sampleDao.pruneOlderThan(cutoff)
+        if (snapshot.timestampMs - lastPruneAtMs >= 5L * 60L * 1000L) {
+            lastPruneAtMs = snapshot.timestampMs
+            val cutoff = snapshot.timestampMs - 24L * 60L * 60L * 1000L
+            sampleDao.pruneOlderThan(cutoff)
+        }
 
         // Evaluate thermal, high-drain, and charge-target alerts
         AlertMonitor.evaluate(appContext, snapshot, settings)

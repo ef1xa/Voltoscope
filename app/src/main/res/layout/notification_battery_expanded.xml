@@ -3,7 +3,8 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingVertical="2dp">
+    android:paddingHorizontal="14dp"
+    android:paddingVertical="10dp">
 
     <!-- Header: Left color-coded SoC battery badge + Row 1 (Now) + Row 2 (Active / Idle %/h) -->
     <LinearLayout

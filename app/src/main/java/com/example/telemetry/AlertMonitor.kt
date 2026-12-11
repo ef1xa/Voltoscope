@@ -8,11 +8,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
-import androidx.core.app.Person
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
+import com.example.R
 import com.example.data.TelemetrySettings
 import com.example.service.BatteryMonitorService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -171,20 +171,21 @@ object AlertMonitor {
 
         val socColor = BatteryMonitorService.socColorForLevel(snapshot.levelPercent)
         val socBadge = BatteryMonitorService.createLargeSocBitmap(snapshot.levelPercent, snapshot.isCharging)
-        val sender = Person.Builder()
-            .setName(title)
-            .setIcon(IconCompat.createWithBitmap(socBadge))
-            .build()
-        val style = NotificationCompat.MessagingStyle(sender)
-            .addMessage(message, System.currentTimeMillis(), sender)
+        val alertViews = RemoteViews(context.packageName, R.layout.notification_battery_alert).apply {
+            setImageViewBitmap(R.id.alert_soc_badge, socBadge)
+            setTextViewText(R.id.alert_title, title)
+            setTextViewText(R.id.alert_message, message)
+        }
 
         val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
             .setSmallIcon(BatteryMonitorService.createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
             .setColor(socColor)
-            .setContentTitle(title)
-            .setContentText(message)
-            .setStyle(style)
+            .setCustomContentView(alertViews)
+            .setCustomBigContentView(alertViews)
+            .setCustomHeadsUpContentView(alertViews)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setShowWhen(false)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build()

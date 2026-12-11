@@ -725,12 +725,12 @@ fun SamplingAndAlertsCard(
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
-    val intervals = listOf(1000L to "1s", 2000L to "2s", 5000L to "5s")
+    val intervals = listOf(1000L to "1s", 2000L to "2s", 5000L to "5s", 10_000L to "10s")
 
     TelemetryCard(modifier = modifier) {
         SectionHeader(
             title = "Sampling & Alerts",
-            subtitle = "Adjust live telemetry cadence and battery alert thresholds",
+            subtitle = "Uses a persistent root shell & pauses root probes when screen is off",
             icon = Icons.Filled.Speed,
             accentColor = sem.cyan
         )

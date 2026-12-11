@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
@@ -20,6 +22,7 @@ import android.graphics.Typeface
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -36,13 +39,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 data class NotificationMetricsDisplay(
@@ -68,11 +72,41 @@ class BatteryMonitorService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitorJob: Job? = null
     private lateinit var repository: TelemetryRepository
+    private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+
+    @Volatile
+    private var isScreenInteractive: Boolean = true
+
+    @Volatile
+    private var pendingScreenWakeRefresh: Boolean = false
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    isScreenInteractive = false
+                    AppLogger.info("Service", "Screen off — paused root probes & notification redraws")
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    isScreenInteractive = true
+                    pendingScreenWakeRefresh = true
+                    wakeSignal.trySend(Unit)
+                }
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         repository = TelemetryRepository(applicationContext)
         ensureChannel(applicationContext)
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        isScreenInteractive = pm?.isInteractive ?: true
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        ContextCompat.registerReceiver(this, screenStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -136,20 +170,23 @@ class BatteryMonitorService : Service() {
                 lastSettings = settings
                 val now = System.currentTimeMillis()
 
-                // Re-check root if user granted KernelSU/Magisk after the service already started
-                if (!rootInfo.isGranted && settings.preferRootProbes && now - lastRootRecheckMs >= 20_000L) {
+                val screenOn = isScreenInteractive
+                val forceWakeRefresh = pendingScreenWakeRefresh
+                if (forceWakeRefresh) pendingScreenWakeRefresh = false
+
+                // Pause all root `su` calls when screen is off to keep idle drain near zero
+                if (screenOn && !rootInfo.isGranted && settings.preferRootProbes && now - lastRootRecheckMs >= 30_000L) {
                     lastRootRecheckMs = now
                     rootInfo = repository.probeRoot()
                 }
 
-                val useRoot = rootInfo.isGranted && settings.preferRootProbes
+                val useRoot = screenOn && rootInfo.isGranted && settings.preferRootProbes
 
-                // If the ViewModel recently captured a rich snapshot (with KernelProbe root times),
-                // use it directly instead of duplicating hardware samples in the same second.
+                // If the foreground ViewModel recently captured a fresh snapshot, reuse it without duplicating work
                 val externalSnap = lastUiSnapshot
-                val externalFresh = externalSnap != null && (now - externalSnap.timestampMs) < 5_000L
+                val externalFresh = externalSnap != null && (now - externalSnap.timestampMs) < 6_000L
 
-                val effectiveSnapshot = if (externalFresh && externalSnap != null) {
+                val effectiveSnapshot = if (externalFresh && externalSnap != null && !forceWakeRefresh) {
                     externalSnap
                 } else {
                     runCatching {
@@ -164,34 +201,39 @@ class BatteryMonitorService : Service() {
 
                 if (effectiveSnapshot != null) {
                     lastSnapshot = effectiveSnapshot
-                    val refreshMs = settings.notificationUpdateIntervalMs.coerceAtLeast(5_000L)
-                    if (now - lastNotificationPostedMs >= refreshMs) {
-                        lastNotificationPostedMs = now
-                        nm.notify(
-                            NOTIFICATION_ID,
-                            buildNotification(
-                                context = this@BatteryMonitorService,
-                                snapshot = effectiveSnapshot,
-                                settings = settings,
-                                includeStopAction = true
+                    // Skip notification redraws while screen is off; refresh immediately on wake or configured interval
+                    if (screenOn) {
+                        val refreshMs = settings.notificationUpdateIntervalMs.coerceAtLeast(5_000L)
+                        if (forceWakeRefresh || (now - lastNotificationPostedMs) >= refreshMs) {
+                            lastNotificationPostedMs = now
+                            nm.notify(
+                                NOTIFICATION_ID,
+                                buildNotification(
+                                    context = this@BatteryMonitorService,
+                                    snapshot = effectiveSnapshot,
+                                    settings = settings,
+                                    includeStopAction = true
+                                )
                             )
-                        )
+                        }
                     }
                 }
 
-                val sleepMs = if (externalFresh) {
-                    settings.notificationUpdateIntervalMs.coerceIn(5_000L, 15_000L)
-                } else {
-                    settings.samplingIntervalMs.coerceAtLeast(2_000L)
+                val sleepMs = when {
+                    !screenOn -> 60_000L // Screen off: zero wakelocks, deep sleep friendly, 60s max wake cadence
+                    externalFresh -> settings.notificationUpdateIntervalMs.coerceIn(5_000L, 15_000L)
+                    else -> settings.samplingIntervalMs.coerceAtLeast(5_000L)
                 }
-                delay(sleepMs)
+                withTimeoutOrNull(sleepMs) { wakeSignal.receive() }
             }
         }
     }
 
     override fun onDestroy() {
         _isRunning.value = false
+        runCatching { unregisterReceiver(screenStateReceiver) }
         monitorJob?.cancel()
+        wakeSignal.close()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -586,29 +628,27 @@ class BatteryMonitorService : Service() {
             val socBadgeBitmap = createLargeSocBitmap(snapshot.levelPercent, snapshot.isCharging)
             val display = formatMetricsDisplay(snapshot, settings)
 
-            val collapsedViews = RemoteViews(context.packageName, R.layout.notification_battery_collapsed).apply {
-                setImageViewBitmap(R.id.notif_soc_badge, socBadgeBitmap)
-                setTextViewText(R.id.notif_row_now, display.rowNow)
-                setTextViewText(R.id.notif_row_rates, display.rowRates)
-            }
+            fun populateAllRows(layoutResId: Int): RemoteViews =
+                RemoteViews(context.packageName, layoutResId).apply {
+                    setImageViewBitmap(R.id.notif_soc_badge, socBadgeBitmap)
+                    setTextViewText(R.id.notif_row_now, display.rowNow)
+                    setTextViewText(R.id.notif_row_rates, display.rowRates)
+                    setTextViewText(R.id.notif_screen_on_time, display.screenOnTime)
+                    setTextViewText(R.id.notif_screen_on_pct, display.screenOnPct)
+                    setTextViewText(R.id.notif_screen_on_mah, display.screenOnMah)
+                    setTextViewText(R.id.notif_screen_off_time, display.screenOffTime)
+                    setTextViewText(R.id.notif_screen_off_pct, display.screenOffPct)
+                    setTextViewText(R.id.notif_screen_off_mah, display.screenOffMah)
+                    setTextViewText(R.id.notif_deep_sleep_time, display.deepSleepTime)
+                    setTextViewText(R.id.notif_deep_sleep_pct, display.deepSleepPct)
+                    setTextViewText(R.id.notif_deep_sleep_mah, display.deepSleepMah)
+                    setTextViewText(R.id.notif_awake_time, display.awakeTime)
+                    setTextViewText(R.id.notif_awake_pct, display.awakePct)
+                    setTextViewText(R.id.notif_awake_mah, display.awakeMah)
+                }
 
-            val expandedViews = RemoteViews(context.packageName, R.layout.notification_battery_expanded).apply {
-                setImageViewBitmap(R.id.notif_soc_badge, socBadgeBitmap)
-                setTextViewText(R.id.notif_row_now, display.rowNow)
-                setTextViewText(R.id.notif_row_rates, display.rowRates)
-                setTextViewText(R.id.notif_screen_on_time, display.screenOnTime)
-                setTextViewText(R.id.notif_screen_on_pct, display.screenOnPct)
-                setTextViewText(R.id.notif_screen_on_mah, display.screenOnMah)
-                setTextViewText(R.id.notif_screen_off_time, display.screenOffTime)
-                setTextViewText(R.id.notif_screen_off_pct, display.screenOffPct)
-                setTextViewText(R.id.notif_screen_off_mah, display.screenOffMah)
-                setTextViewText(R.id.notif_deep_sleep_time, display.deepSleepTime)
-                setTextViewText(R.id.notif_deep_sleep_pct, display.deepSleepPct)
-                setTextViewText(R.id.notif_deep_sleep_mah, display.deepSleepMah)
-                setTextViewText(R.id.notif_awake_time, display.awakeTime)
-                setTextViewText(R.id.notif_awake_pct, display.awakePct)
-                setTextViewText(R.id.notif_awake_mah, display.awakeMah)
-            }
+            val compactAllRowsViews = populateAllRows(R.layout.notification_battery_collapsed)
+            val expandedAllRowsViews = populateAllRows(R.layout.notification_battery_expanded)
 
             val lockscreenVisibility = if (settings.lockscreenNotificationEnabled) {
                 NotificationCompat.VISIBILITY_PUBLIC
@@ -616,14 +656,14 @@ class BatteryMonitorService : Service() {
                 NotificationCompat.VISIBILITY_SECRET
             }
 
+            // Undecorated custom RemoteViews removes the original VoltScope launcher icon
+            // from the notification shade/lockscreen and keeps all 6 rows expanded at all times.
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
                 .setColor(socColor)
-                .setContentTitle(display.contentTitle)
-                .setContentText(display.rowRates)
-                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-                .setCustomContentView(collapsedViews)
-                .setCustomBigContentView(expandedViews)
+                .setCustomContentView(compactAllRowsViews)
+                .setCustomBigContentView(expandedAllRowsViews)
+                .setCustomHeadsUpContentView(compactAllRowsViews)
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setOnlyAlertOnce(true)
@@ -635,19 +675,6 @@ class BatteryMonitorService : Service() {
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(openPending)
                 .setDeleteIntent(repostPending)
-
-            if (includeStopAction) {
-                val stopIntent = Intent(context, BatteryMonitorService::class.java).apply {
-                    action = ACTION_STOP
-                }
-                val stopPending = PendingIntent.getService(
-                    context,
-                    1,
-                    stopIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                builder.addAction(0, context.getString(R.string.action_bg_monitor_stop), stopPending)
-            }
 
             return builder.build().apply {
                 flags = flags or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
