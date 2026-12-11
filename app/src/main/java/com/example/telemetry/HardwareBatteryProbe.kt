@@ -1,0 +1,490 @@
+package com.example.telemetry
+
+import android.app.ActivityManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.TrafficStats
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import android.os.SystemClock
+import com.example.data.BatterySessionEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+
+data class BatterySampleOutput(
+    val snapshot: BatterySnapshot,
+    val completedSession: BatterySessionEntity? = null
+)
+
+/**
+ * Samples real hardware battery telemetry (Volts, Amps, Watts, mA, temperature, capacity,
+ * charging/discharging session archiving, Screen On/Off, Deep Sleep, Awake, RAM, Network)
+ * using Android system APIs and — when root is granted — /sys/class/power_supply/battery.
+ */
+class HardwareBatteryProbe(
+    private val context: Context,
+    private val rootShell: RootShellExecutor
+) {
+    private val batteryManager =
+        context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+    private val powerManager =
+        context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    private val activityManager =
+        context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+
+    private var lastTrafficTimeMs: Long = 0L
+    private var lastTotalRxBytes: Long = -1L
+    private var lastTotalTxBytes: Long = -1L
+
+    // Real-time Charging / Discharging Session Tracker
+    private var sessionInitialized = false
+    private var sessionCharging = false
+    private var sessionPluggedSource = "Battery"
+    private var sessionStartTimeMs = 0L
+    private var sessionStartLevel = 0
+    private var sessionStartChargeMah = 0.0
+    private var sessionStartDeepSleepMs = 0L
+    private var sessionIntegratedMah = 0.0
+    private var sessionScreenOnMs = 0L
+    private var sessionPeakWatts = 0.0
+    private var sessionPeakAmps = 0.0
+    private var sessionPowerSum = 0.0
+    private var sessionCurrentSum = 0.0
+    private var sessionTempSum = 0.0
+    private var sessionMaxTempC = 0.0
+    private var sessionSampleCount = 0
+    private var lastSampleTimeMs = 0L
+    private var lastSnapshot: BatterySnapshot? = null
+
+    private var localScreenOnMs = 0L
+    private var localTrackedStartMs = 0L
+
+    fun archiveAndResetSession(): BatterySessionEntity? {
+        val prev = lastSnapshot
+        val archived = if (sessionInitialized && prev != null) {
+            buildSessionEntity(prev, minDurationMs = 5_000L)
+        } else null
+        sessionInitialized = false
+        sessionIntegratedMah = 0.0
+        sessionScreenOnMs = 0L
+        sessionPeakWatts = 0.0
+        sessionPeakAmps = 0.0
+        sessionPowerSum = 0.0
+        sessionCurrentSum = 0.0
+        sessionTempSum = 0.0
+        sessionMaxTempC = 0.0
+        sessionSampleCount = 0
+        return archived
+    }
+
+    private fun buildSessionEntity(endSnap: BatterySnapshot, minDurationMs: Long): BatterySessionEntity? {
+        val endTime = endSnap.timestampMs
+        val durationMs = (endTime - sessionStartTimeMs).coerceAtLeast(0L)
+        if (durationMs < minDurationMs || sessionSampleCount == 0) return null
+
+        val count = sessionSampleCount.coerceAtLeast(1)
+        val deepSleepDelta = (endSnap.deepSleepMs - sessionStartDeepSleepMs).coerceAtLeast(0L)
+            .coerceAtMost(durationMs)
+        val screenOn = sessionScreenOnMs.coerceIn(0L, durationMs)
+        val screenOff = (durationMs - screenOn).coerceAtLeast(0L)
+        val levelDelta = endSnap.levelPercent - sessionStartLevel
+        val counterDelta = if (endSnap.chargeCounterMah > 0.0 && sessionStartChargeMah > 0.0) {
+            abs(endSnap.chargeCounterMah - sessionStartChargeMah)
+        } else 0.0
+        val mahDelta = if (counterDelta >= 1.0) counterDelta else sessionIntegratedMah
+
+        return BatterySessionEntity(
+            isCharging = sessionCharging,
+            pluggedSource = sessionPluggedSource,
+            startTimeMs = sessionStartTimeMs,
+            endTimeMs = endTime,
+            durationMs = durationMs,
+            startLevel = sessionStartLevel,
+            endLevel = endSnap.levelPercent,
+            levelDelta = levelDelta,
+            mahDelta = mahDelta,
+            screenOnMs = screenOn,
+            screenOffMs = screenOff,
+            deepSleepMs = deepSleepDelta,
+            avgPowerWatts = sessionPowerSum / count,
+            peakPowerWatts = sessionPeakWatts,
+            avgCurrentMa = sessionCurrentSum / count,
+            peakAmps = sessionPeakAmps,
+            avgTempC = sessionTempSum / count,
+            maxTempC = sessionMaxTempC,
+            ratePercentPerHr = endSnap.sessionRatePercentPerHr
+        )
+    }
+
+    suspend fun sample(
+        useRoot: Boolean,
+        rootScreenOnMs: Long? = null,
+        rootBatteryRealtimeMs: Long? = null,
+        rootBatteryUptimeMs: Long? = null,
+        fallbackScreenOnBaselineMs: Long = 0L
+    ): BatterySampleOutput = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+
+        val levelRaw = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scaleRaw = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val bmCapacity = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val levelPercent = when {
+            levelRaw >= 0 && scaleRaw > 0 -> ((levelRaw * 100f) / scaleRaw).toInt().coerceIn(0, 100)
+            bmCapacity in 0..100 -> bmCapacity
+            else -> 0
+        }
+
+        val statusInt = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+            ?: BatteryManager.BATTERY_STATUS_UNKNOWN
+        val pluggedInt = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val isCharging = statusInt == BatteryManager.BATTERY_STATUS_CHARGING ||
+            statusInt == BatteryManager.BATTERY_STATUS_FULL ||
+            pluggedInt > 0
+
+        val statusLabel = when (statusInt) {
+            BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> "Discharging"
+            BatteryManager.BATTERY_STATUS_FULL -> "Full"
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Not Charging"
+            else -> if (pluggedInt > 0) "Plugged" else "Discharging"
+        }
+
+        val pluggedSource = when (pluggedInt) {
+            BatteryManager.BATTERY_PLUGGED_AC -> "AC Adapter"
+            BatteryManager.BATTERY_PLUGGED_USB -> "USB Port"
+            BatteryManager.BATTERY_PLUGGED_WIRELESS -> "Wireless"
+            BatteryManager.BATTERY_PLUGGED_DOCK -> "Dock"
+            else -> "Battery"
+        }
+
+        var voltageMv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+        if (voltageMv > 100_000) voltageMv /= 1000
+
+        val tempDeci = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        var temperatureC = tempDeci / 10.0
+
+        val healthInt = intent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)
+            ?: BatteryManager.BATTERY_HEALTH_UNKNOWN
+        val healthLabel = when (healthInt) {
+            BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
+            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheat"
+            BatteryManager.BATTERY_HEALTH_DEAD -> "Dead"
+            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Over Voltage"
+            BatteryManager.BATTERY_HEALTH_COLD -> "Cold"
+            BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "Failure"
+            else -> "Unknown"
+        }
+        val technology = intent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.ifBlank { "Li-ion" } ?: "Li-ion"
+
+        val bmCurrentNowRaw = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        val bmCurrentAvgRaw = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
+        val bmChargeCounterUah = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+
+        var currentMa = normalizeCurrentToMa(bmCurrentNowRaw, isCharging, statusInt == BatteryManager.BATTERY_STATUS_FULL)
+        var averageCurrentMa = normalizeCurrentToMa(bmCurrentAvgRaw, isCharging, statusInt == BatteryManager.BATTERY_STATUS_FULL)
+        var chargeCounterMah = if (bmChargeCounterUah > 0) bmChargeCounterUah / 1000.0 else 0.0
+
+        var cycleCount: Int? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it >= 0 }
+        } else null
+
+        var designCapacityMah: Int? = readDesignCapacityFromPowerProfile()
+        var fullChargeCapacityMah: Int? = null
+        var fromRootSysfs = false
+
+        if (useRoot) {
+            val sysfsMap = readPowerSupplySysfsBatch()
+            if (sysfsMap.isNotEmpty()) {
+                fromRootSysfs = true
+                sysfsMap["current_now"]?.toLongOrNull()?.let { raw ->
+                    currentMa = normalizeCurrentToMa(raw.toInt(), isCharging, statusInt == BatteryManager.BATTERY_STATUS_FULL)
+                }
+                sysfsMap["current_avg"]?.toLongOrNull()?.let { raw ->
+                    averageCurrentMa = normalizeCurrentToMa(raw.toInt(), isCharging, statusInt == BatteryManager.BATTERY_STATUS_FULL)
+                }
+                sysfsMap["voltage_now"]?.toLongOrNull()?.let { raw ->
+                    val mv = if (raw > 100_000L) (raw / 1000L).toInt() else raw.toInt()
+                    if (mv in 2500..6000) voltageMv = mv
+                }
+                sysfsMap["temp"]?.toLongOrNull()?.let { raw ->
+                    val c = if (abs(raw) > 1000L) raw / 1000.0 else raw / 10.0
+                    if (c in -20.0..110.0) temperatureC = c
+                }
+                sysfsMap["charge_counter"]?.toLongOrNull()?.let { raw ->
+                    if (raw > 0L) chargeCounterMah = if (raw > 100_000L) raw / 1000.0 else raw.toDouble()
+                }
+                sysfsMap["charge_full_design"]?.toLongOrNull()?.let { raw ->
+                    val mah = if (raw > 100_000L) (raw / 1000L).toInt() else raw.toInt()
+                    if (mah in 500..25000) designCapacityMah = mah
+                }
+                sysfsMap["charge_full"]?.toLongOrNull()?.let { raw ->
+                    val mah = if (raw > 100_000L) (raw / 1000L).toInt() else raw.toInt()
+                    if (mah in 500..25000) fullChargeCapacityMah = mah
+                }
+                sysfsMap["cycle_count"]?.toIntOrNull()?.let { c ->
+                    if (c >= 0) cycleCount = c
+                }
+            }
+        }
+
+        if (fullChargeCapacityMah == null && chargeCounterMah > 100.0 && levelPercent >= 10) {
+            fullChargeCapacityMah = ((chargeCounterMah / levelPercent) * 100.0).toInt()
+                .takeIf { it in 800..25000 }
+        }
+
+        val healthPercent = if (designCapacityMah != null && fullChargeCapacityMah != null && designCapacityMah > 0) {
+            ((fullChargeCapacityMah.toDouble() / designCapacityMah.toDouble()) * 100.0)
+                .toInt().coerceIn(1, 105)
+        } else null
+
+        val volts = voltageMv / 1000.0
+        val amps = currentMa / 1000.0
+        val powerWatts = volts * amps
+        val isScreenOn = powerManager.isInteractive
+
+        val bootUptimeMs = SystemClock.uptimeMillis()
+        val bootElapsedMs = SystemClock.elapsedRealtime().coerceAtLeast(1L)
+
+        val sampleDtMs = if (lastSampleTimeMs > 0L) (now - lastSampleTimeMs).coerceIn(0L, 60_000L) else 0L
+        if (localTrackedStartMs == 0L) {
+            localTrackedStartMs = now
+        } else if (isScreenOn) {
+            localScreenOnMs += sampleDtMs
+        }
+
+        val totalTimeMs: Long
+        val awakeTimeMs: Long
+        val deepSleepMs: Long
+        val screenOnTimeMs: Long
+        val timeStatsSource: String
+
+        if (rootBatteryRealtimeMs != null && rootBatteryRealtimeMs > 0L && rootScreenOnMs != null) {
+            totalTimeMs = rootBatteryRealtimeMs
+            awakeTimeMs = (rootBatteryUptimeMs ?: bootUptimeMs).coerceAtMost(totalTimeMs)
+            deepSleepMs = (totalTimeMs - awakeTimeMs).coerceAtLeast(0L)
+            screenOnTimeMs = rootScreenOnMs.coerceIn(0L, totalTimeMs)
+            timeStatsSource = "Root batterystats"
+        } else {
+            totalTimeMs = bootElapsedMs
+            awakeTimeMs = bootUptimeMs.coerceAtMost(totalTimeMs)
+            deepSleepMs = (totalTimeMs - awakeTimeMs).coerceAtLeast(0L)
+            screenOnTimeMs = maxOf(fallbackScreenOnBaselineMs, localScreenOnMs).coerceIn(0L, awakeTimeMs)
+            timeStatsSource = if (fallbackScreenOnBaselineMs > 0L) "SystemClock + UsageStats" else "SystemClock"
+        }
+
+        val screenOffTimeMs = (totalTimeMs - screenOnTimeMs).coerceAtLeast(0L)
+        val awakeScreenOffMs = (awakeTimeMs - screenOnTimeMs).coerceAtLeast(0L)
+        val deepSleepPercent = ((deepSleepMs.toFloat() / totalTimeMs.coerceAtLeast(1L).toFloat()) * 100f)
+            .coerceIn(0f, 100f)
+
+        // Update Active Charging / Discharging Session & archive automatically on plug state change
+        var completedSession: BatterySessionEntity? = null
+        if (!sessionInitialized || sessionCharging != isCharging) {
+            if (sessionInitialized && lastSnapshot != null) {
+                completedSession = buildSessionEntity(lastSnapshot!!, minDurationMs = 15_000L)
+            }
+            sessionInitialized = true
+            sessionCharging = isCharging
+            sessionPluggedSource = pluggedSource
+            sessionStartTimeMs = now
+            sessionStartLevel = levelPercent
+            sessionStartChargeMah = chargeCounterMah
+            sessionStartDeepSleepMs = deepSleepMs
+            sessionIntegratedMah = 0.0
+            sessionScreenOnMs = 0L
+            sessionPeakWatts = abs(powerWatts)
+            sessionPeakAmps = abs(amps)
+            sessionPowerSum = powerWatts
+            sessionCurrentSum = currentMa
+            sessionTempSum = temperatureC
+            sessionMaxTempC = temperatureC
+            sessionSampleCount = 1
+            lastSampleTimeMs = now
+        } else {
+            sessionIntegratedMah += abs(currentMa) * (sampleDtMs / 3_600_000.0)
+            if (isScreenOn) sessionScreenOnMs += sampleDtMs
+            if (abs(powerWatts) > sessionPeakWatts) sessionPeakWatts = abs(powerWatts)
+            if (abs(amps) > sessionPeakAmps) sessionPeakAmps = abs(amps)
+            if (temperatureC > sessionMaxTempC) sessionMaxTempC = temperatureC
+            sessionPowerSum += powerWatts
+            sessionCurrentSum += currentMa
+            sessionTempSum += temperatureC
+            sessionSampleCount++
+            lastSampleTimeMs = now
+        }
+
+        val sessionElapsedMs = (now - sessionStartTimeMs).coerceAtLeast(0L)
+        val sessionLevelDelta = levelPercent - sessionStartLevel
+        val counterDelta = if (chargeCounterMah > 0.0 && sessionStartChargeMah > 0.0) {
+            abs(chargeCounterMah - sessionStartChargeMah)
+        } else 0.0
+        val sessionMahDelta = if (counterDelta >= 1.0) counterDelta else sessionIntegratedMah
+        val effectiveCapacity = (fullChargeCapacityMah ?: designCapacityMah ?: 4000).toDouble()
+        val sessionRatePercentPerHr = when {
+            sessionElapsedMs >= 60_000L && abs(sessionLevelDelta) >= 1 ->
+                (sessionLevelDelta.toDouble() / (sessionElapsedMs / 3_600_000.0))
+            abs(currentMa) > 1.0 ->
+                (currentMa / effectiveCapacity) * 100.0
+            else -> 0.0
+        }
+
+        val chargeTimeRemainingMs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isCharging) {
+            batteryManager.computeChargeTimeRemaining().takeIf { it > 0L }
+        } else null
+
+        val effectiveDrainMa = abs(if (abs(averageCurrentMa) > 5.0) averageCurrentMa else currentMa)
+        val estimatedDrainRemainingMs = if (!isCharging && effectiveDrainMa > 5.0) {
+            val remainingMah = when {
+                chargeCounterMah > 50.0 -> chargeCounterMah
+                fullChargeCapacityMah != null -> fullChargeCapacityMah * (levelPercent / 100.0)
+                designCapacityMah != null -> designCapacityMah * (levelPercent / 100.0)
+                else -> 4000.0 * (levelPercent / 100.0)
+            }
+            ((remainingMah / effectiveDrainMa) * 3_600_000.0).toLong().coerceAtMost(7L * 24 * 3_600_000L)
+        } else null
+
+        val memInfo = ActivityManager.MemoryInfo()
+        activityManager.getMemoryInfo(memInfo)
+        val ramTotalMb = memInfo.totalMem / (1024L * 1024L)
+        val ramUsedMb = (memInfo.totalMem - memInfo.availMem).coerceAtLeast(0L) / (1024L * 1024L)
+
+        val thermalStatusLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when (powerManager.currentThermalStatus) {
+                PowerManager.THERMAL_STATUS_NONE -> "Nominal"
+                PowerManager.THERMAL_STATUS_LIGHT -> "Light"
+                PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"
+                PowerManager.THERMAL_STATUS_SEVERE -> "Severe"
+                PowerManager.THERMAL_STATUS_CRITICAL -> "Critical"
+                PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency"
+                PowerManager.THERMAL_STATUS_SHUTDOWN -> "Shutdown"
+                else -> "Nominal"
+            }
+        } else {
+            when {
+                temperatureC >= 43.0 -> "Warm"
+                temperatureC >= 48.0 -> "Hot"
+                else -> "Nominal"
+            }
+        }
+
+        val totalRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
+        val totalTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+        val mobileRx = TrafficStats.getMobileRxBytes().coerceAtLeast(0L)
+        val mobileTx = TrafficStats.getMobileTxBytes().coerceAtLeast(0L)
+        val totalMobileBytes = mobileRx + mobileTx
+        val totalWifiBytes = ((totalRx + totalTx) - totalMobileBytes).coerceAtLeast(0L)
+
+        var rxKbps = 0.0
+        var txKbps = 0.0
+        if (lastTrafficTimeMs > 0L && lastTotalRxBytes >= 0L && now > lastTrafficTimeMs) {
+            val dtSec = (now - lastTrafficTimeMs) / 1000.0
+            if (dtSec > 0.1) {
+                rxKbps = ((totalRx - lastTotalRxBytes).coerceAtLeast(0L) / 1024.0) / dtSec
+                txKbps = ((totalTx - lastTotalTxBytes).coerceAtLeast(0L) / 1024.0) / dtSec
+            }
+        }
+        lastTrafficTimeMs = now
+        lastTotalRxBytes = totalRx
+        lastTotalTxBytes = totalTx
+
+        val snapshot = BatterySnapshot(
+            timestampMs = now,
+            levelPercent = levelPercent,
+            isCharging = isCharging,
+            statusLabel = statusLabel,
+            pluggedSource = pluggedSource,
+            currentMa = currentMa,
+            averageCurrentMa = averageCurrentMa,
+            voltageMv = voltageMv,
+            powerWatts = powerWatts,
+            temperatureC = temperatureC,
+            chargeCounterMah = chargeCounterMah,
+            designCapacityMah = designCapacityMah,
+            fullChargeCapacityMah = fullChargeCapacityMah,
+            healthPercent = healthPercent,
+            cycleCount = cycleCount,
+            healthLabel = healthLabel,
+            technology = technology,
+            chargeTimeRemainingMs = chargeTimeRemainingMs,
+            estimatedDrainRemainingMs = estimatedDrainRemainingMs,
+            isScreenOn = isScreenOn,
+            isPowerSaveMode = powerManager.isPowerSaveMode,
+            thermalStatusLabel = thermalStatusLabel,
+            totalTimeMs = totalTimeMs,
+            screenOnTimeMs = screenOnTimeMs,
+            screenOffTimeMs = screenOffTimeMs,
+            deepSleepMs = deepSleepMs,
+            awakeTimeMs = awakeTimeMs,
+            awakeScreenOffMs = awakeScreenOffMs,
+            deepSleepPercent = deepSleepPercent,
+            timeStatsSource = timeStatsSource,
+            sessionElapsedMs = sessionElapsedMs,
+            sessionLevelDelta = sessionLevelDelta,
+            sessionMahDelta = sessionMahDelta,
+            sessionRatePercentPerHr = sessionRatePercentPerHr,
+            sessionPeakWatts = sessionPeakWatts,
+            sessionPeakAmps = sessionPeakAmps,
+            ramUsedMb = ramUsedMb,
+            ramTotalMb = ramTotalMb,
+            netRxKbps = rxKbps,
+            netTxKbps = txKbps,
+            totalMobileBytes = totalMobileBytes,
+            totalWifiBytes = totalWifiBytes,
+            fromRootSysfs = fromRootSysfs
+        )
+        lastSnapshot = snapshot
+        BatterySampleOutput(snapshot = snapshot, completedSession = completedSession)
+    }
+
+    private fun normalizeCurrentToMa(rawValue: Int, isCharging: Boolean, isFull: Boolean): Double {
+        if (rawValue == Int.MIN_VALUE || rawValue == Int.MAX_VALUE || rawValue == 0) return 0.0
+        val absRaw = abs(rawValue.toDouble())
+        val magnitudeMa = if (absRaw >= 1000.0) absRaw / 1000.0 else absRaw
+        return when {
+            isFull && magnitudeMa < 50.0 -> 0.0
+            isCharging -> magnitudeMa
+            else -> -magnitudeMa
+        }
+    }
+
+    private suspend fun readPowerSupplySysfsBatch(): Map<String, String> {
+        val script = """
+            DIR=""
+            for d in /sys/class/power_supply/battery /sys/class/power_supply/BAT0 /sys/class/power_supply/main /sys/class/power_supply/bms; do
+              if [ -d "${'$'}d" ]; then DIR="${'$'}d"; break; fi
+            done
+            if [ -n "${'$'}DIR" ]; then
+              for f in current_now current_avg voltage_now voltage_ocv temp charge_counter charge_full charge_full_design cycle_count capacity status health technology charge_type input_current_limit constant_charge_current_max resistance; do
+                if [ -r "${'$'}DIR/${'$'}f" ]; then
+                  val=${'$'}(cat "${'$'}DIR/${'$'}f" 2>/dev/null | head -n 1)
+                  echo "${'$'}f=${'$'}val"
+                fi
+              done
+            fi
+        """.trimIndent()
+        val result = rootShell.execSu(script, timeoutMs = 2500L)
+        if (!result.isSuccess) return emptyMap()
+        return buildMap {
+            result.stdout.lineSequence().forEach { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) {
+                    val key = line.substring(0, idx).trim()
+                    val value = line.substring(idx + 1).trim()
+                    if (value.isNotBlank()) put(key, value)
+                }
+            }
+        }
+    }
+
+    private fun readDesignCapacityFromPowerProfile(): Int? = runCatching {
+        val powerProfileClass = Class.forName("com.android.internal.os.PowerProfile")
+        val instance = powerProfileClass.getConstructor(Context::class.java).newInstance(context)
+        val method = powerProfileClass.getMethod("getBatteryCapacity")
+        val capacity = (method.invoke(instance) as? Double)?.toInt()
+        capacity?.takeIf { it in 500..25000 }
+    }.getOrNull()
+}

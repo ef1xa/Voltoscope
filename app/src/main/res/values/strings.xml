@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">VoltScope</string>
+    <string name="nav_live">Battery</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_charts">History</string>
+    <string name="nav_kernel">System</string>
+
+    <string name="status_root_granted">Root Active</string>
+    <string name="status_root_checking">Checking Root</string>
+    <string name="status_root_unavailable">Standard Mode</string>
+    <string name="action_request_root">Check Root</string>
+    <string name="action_grant_usage">Grant Access</string>
+    <string name="action_pause_sampling">Pause</string>
+    <string name="action_resume_sampling">Live</string>
+    <string name="action_bg_monitor_start">Start Background Monitor</string>
+    <string name="action_bg_monitor_stop">Stop Background Monitor</string>
+    <string name="action_clear_history">Clear History</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="action_app_info">Open Android App Info</string>
+    <string name="action_close">Close</string>
+
+    <string name="usage_banner_title">Usage Access Required</string>
+    <string name="usage_banner_body">Enable Usage Access in Android Settings to inspect real-time foreground and background durations per app.</string>
+    <string name="root_banner_title">Root Privileges Unavailable</string>
+    <string name="root_banner_body">Running on standard Android BatteryManager &amp; UsageStats APIs. Grant superuser (su) to unlock raw /sys/class/power_supply nodes, kernel wakeup sources, and dumpsys batterystats per-UID power estimates.</string>
+    <string name="root_granted_banner_body">Superuser (su) active — reading raw kernel power_supply sysfs nodes, wakeup_sources, cpufreq scaling, thermal zones, and dumpsys batterystats.</string>
+
+    <string name="monitor_channel_name">Battery Telemetry Monitor</string>
+    <string name="monitor_channel_desc">Displays live current draw, voltage, and temperature while recording background battery telemetry.</string>
+    <string name="monitor_notification_title">VoltScope Telemetry Active</string>
+</resources>

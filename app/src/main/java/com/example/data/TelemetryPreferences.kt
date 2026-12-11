@@ -1,0 +1,177 @@
+package com.example.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.telemetryDataStore by preferencesDataStore(name = "voltscope_prefs")
+
+enum class AppThemeMode(val label: String) {
+    SYSTEM("Follow system"),
+    LIGHT("Light"),
+    DARK("Dark");
+
+    companion object {
+        fun fromStored(value: String?): AppThemeMode =
+            entries.firstOrNull { it.name == value } ?: SYSTEM
+    }
+}
+
+enum class AppFontType(val label: String, val description: String) {
+    GEOMETRIC("Space Grotesk", "Modern geometric headings"),
+    CLEAN("Inter", "Clean uniform sans-serif"),
+    TECHNICAL("JetBrains Mono", "Precision monospace readout"),
+    SYSTEM("System", "Default Android font");
+
+    companion object {
+        fun fromStored(value: String?): AppFontType =
+            entries.firstOrNull { it.name == value } ?: GEOMETRIC
+    }
+}
+
+enum class AppAccentPreset(val label: String) {
+    PERIWINKLE("Silver"),
+    MINT("Mint"),
+    SKY("Sky"),
+    CORAL("Coral"),
+    AMBER("Amber"),
+    VIOLET("Violet");
+
+    companion object {
+        fun fromStored(value: String?): AppAccentPreset =
+            entries.firstOrNull { it.name == value } ?: PERIWINKLE
+    }
+}
+
+data class TelemetrySettings(
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val fontType: AppFontType = AppFontType.GEOMETRIC,
+    val accentPreset: AppAccentPreset = AppAccentPreset.PERIWINKLE,
+    val keepAliveBackground: Boolean = false,
+    val nativeNotificationEnabled: Boolean = false,
+    val notifShowElectrical: Boolean = true,
+    val notifShowTempVoltage: Boolean = true,
+    val notifShowEta: Boolean = true,
+    val samplingIntervalMs: Long = 2000L,
+    val preferRootProbes: Boolean = true,
+    val showSystemApps: Boolean = false,
+    val alertsEnabled: Boolean = true,
+    val thermalThresholdC: Double = 42.0,
+    val highDrainThresholdMa: Double = 1200.0,
+    val chargeTargetEnabled: Boolean = false,
+    val chargeTargetPercent: Int = 80
+)
+
+class TelemetryPreferences(private val context: Context) {
+
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val FONT_TYPE = stringPreferencesKey("app_font_type")
+        val ACCENT_PRESET = stringPreferencesKey("app_accent_preset")
+        val KEEP_ALIVE_BG = booleanPreferencesKey("keep_alive_background")
+        val NATIVE_NOTIF_ENABLED = booleanPreferencesKey("native_notification_enabled")
+        val NOTIF_SHOW_ELECTRICAL = booleanPreferencesKey("notif_show_electrical")
+        val NOTIF_SHOW_TEMP_VOLTAGE = booleanPreferencesKey("notif_show_temp_voltage")
+        val NOTIF_SHOW_ETA = booleanPreferencesKey("notif_show_eta")
+        val SAMPLING_INTERVAL_MS = longPreferencesKey("sampling_interval_ms")
+        val PREFER_ROOT_PROBES = booleanPreferencesKey("prefer_root_probes")
+        val SHOW_SYSTEM_APPS = booleanPreferencesKey("show_system_apps")
+        val ALERTS_ENABLED = booleanPreferencesKey("alerts_enabled")
+        val THERMAL_THRESHOLD_C = doublePreferencesKey("thermal_threshold_c")
+        val HIGH_DRAIN_THRESHOLD_MA = doublePreferencesKey("high_drain_threshold_ma")
+        val CHARGE_TARGET_ENABLED = booleanPreferencesKey("charge_target_enabled")
+        val CHARGE_TARGET_PERCENT = intPreferencesKey("charge_target_percent")
+    }
+
+    val settingsFlow: Flow<TelemetrySettings> = context.telemetryDataStore.data.map { prefs ->
+        TelemetrySettings(
+            themeMode = AppThemeMode.fromStored(prefs[Keys.THEME_MODE]),
+            fontType = AppFontType.fromStored(prefs[Keys.FONT_TYPE]),
+            accentPreset = AppAccentPreset.fromStored(prefs[Keys.ACCENT_PRESET]),
+            keepAliveBackground = prefs[Keys.KEEP_ALIVE_BG] ?: false,
+            nativeNotificationEnabled = prefs[Keys.NATIVE_NOTIF_ENABLED] ?: false,
+            notifShowElectrical = prefs[Keys.NOTIF_SHOW_ELECTRICAL] ?: true,
+            notifShowTempVoltage = prefs[Keys.NOTIF_SHOW_TEMP_VOLTAGE] ?: true,
+            notifShowEta = prefs[Keys.NOTIF_SHOW_ETA] ?: true,
+            samplingIntervalMs = prefs[Keys.SAMPLING_INTERVAL_MS] ?: 2000L,
+            preferRootProbes = prefs[Keys.PREFER_ROOT_PROBES] ?: true,
+            showSystemApps = prefs[Keys.SHOW_SYSTEM_APPS] ?: false,
+            alertsEnabled = prefs[Keys.ALERTS_ENABLED] ?: true,
+            thermalThresholdC = prefs[Keys.THERMAL_THRESHOLD_C] ?: 42.0,
+            highDrainThresholdMa = prefs[Keys.HIGH_DRAIN_THRESHOLD_MA] ?: 1200.0,
+            chargeTargetEnabled = prefs[Keys.CHARGE_TARGET_ENABLED] ?: false,
+            chargeTargetPercent = prefs[Keys.CHARGE_TARGET_PERCENT] ?: 80
+        )
+    }
+
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.telemetryDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setFontType(font: AppFontType) {
+        context.telemetryDataStore.edit { it[Keys.FONT_TYPE] = font.name }
+    }
+
+    suspend fun setAccentPreset(preset: AppAccentPreset) {
+        context.telemetryDataStore.edit { it[Keys.ACCENT_PRESET] = preset.name }
+    }
+
+    suspend fun setKeepAliveBackground(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.KEEP_ALIVE_BG] = enabled }
+    }
+
+    suspend fun setNativeNotificationEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.NATIVE_NOTIF_ENABLED] = enabled }
+    }
+
+    suspend fun setNotifShowElectrical(show: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.NOTIF_SHOW_ELECTRICAL] = show }
+    }
+
+    suspend fun setNotifShowTempVoltage(show: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.NOTIF_SHOW_TEMP_VOLTAGE] = show }
+    }
+
+    suspend fun setNotifShowEta(show: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.NOTIF_SHOW_ETA] = show }
+    }
+
+    suspend fun setSamplingInterval(intervalMs: Long) {
+        context.telemetryDataStore.edit { it[Keys.SAMPLING_INTERVAL_MS] = intervalMs.coerceIn(1000L, 10_000L) }
+    }
+
+    suspend fun setPreferRootProbes(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.PREFER_ROOT_PROBES] = enabled }
+    }
+
+    suspend fun setShowSystemApps(show: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.SHOW_SYSTEM_APPS] = show }
+    }
+
+    suspend fun setAlertsEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setThermalThresholdC(tempC: Double) {
+        context.telemetryDataStore.edit { it[Keys.THERMAL_THRESHOLD_C] = tempC.coerceIn(34.0, 55.0) }
+    }
+
+    suspend fun setHighDrainThresholdMa(drainMa: Double) {
+        context.telemetryDataStore.edit { it[Keys.HIGH_DRAIN_THRESHOLD_MA] = drainMa.coerceIn(300.0, 3500.0) }
+    }
+
+    suspend fun setChargeTargetEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.CHARGE_TARGET_ENABLED] = enabled }
+    }
+
+    suspend fun setChargeTargetPercent(percent: Int) {
+        context.telemetryDataStore.edit { it[Keys.CHARGE_TARGET_PERCENT] = percent.coerceIn(50, 100) }
+    }
+}

@@ -1,0 +1,127 @@
+package com.example.data
+
+import android.content.Context
+import com.example.telemetry.ActiveWakelockInfo
+import com.example.telemetry.AlertMonitor
+import com.example.telemetry.AppUsageCollector
+import com.example.telemetry.AppUsageTelemetry
+import com.example.telemetry.BatterySnapshot
+import com.example.telemetry.HardwareBatteryProbe
+import com.example.telemetry.KernelProbe
+import com.example.telemetry.KernelSnapshot
+import com.example.telemetry.RootInfo
+import com.example.telemetry.RootShellExecutor
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+class TelemetryRepository(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val database = TelemetryDatabase.getInstance(appContext)
+    private val sampleDao = database.batterySampleDao()
+    private val sessionDao = database.batterySessionDao()
+    val preferences = TelemetryPreferences(appContext)
+
+    val rootShell = RootShellExecutor()
+    private val batteryProbe = HardwareBatteryProbe(appContext, rootShell)
+    private val kernelProbe = KernelProbe(appContext, rootShell)
+    private val appUsageCollector = AppUsageCollector(appContext, rootShell)
+
+    fun observeSamplesSince(sinceMs: Long): Flow<List<BatterySampleEntity>> =
+        sampleDao.observeSamplesSince(sinceMs)
+
+    fun observeRecentSamples(limit: Int = 90): Flow<List<BatterySampleEntity>> =
+        sampleDao.observeRecentSamplesDesc(limit).map { it.reversed() }
+
+    fun observeTotalSampleCount(): Flow<Int> = sampleDao.observeSampleCount()
+
+    fun observeSessionHistory(limit: Int = 60): Flow<List<BatterySessionEntity>> =
+        sessionDao.observeRecentSessions(limit)
+
+    suspend fun probeRoot(): RootInfo = rootShell.probeRootAccess()
+
+    fun hasUsageAccess(): Boolean = appUsageCollector.hasUsageStatsPermission()
+
+    suspend fun archiveAndResetChargeSession(): Boolean {
+        val archived = batteryProbe.archiveAndResetSession()
+        if (archived != null) {
+            sessionDao.insertSession(archived)
+            return true
+        }
+        return false
+    }
+
+    suspend fun deleteSession(id: Long) {
+        sessionDao.deleteSession(id)
+    }
+
+    suspend fun clearSessionHistory() {
+        sessionDao.clearAllSessions()
+    }
+
+    suspend fun captureAndPersistSample(
+        useRoot: Boolean,
+        settings: TelemetrySettings = TelemetrySettings(),
+        kernelSnapshot: KernelSnapshot = KernelSnapshot(),
+        fallbackScreenOnBaselineMs: Long = 0L
+    ): BatterySnapshot {
+        val result = batteryProbe.sample(
+            useRoot = useRoot,
+            rootScreenOnMs = kernelSnapshot.rootScreenOnMs,
+            rootBatteryRealtimeMs = kernelSnapshot.rootBatteryRealtimeMs,
+            rootBatteryUptimeMs = kernelSnapshot.rootBatteryUptimeMs,
+            fallbackScreenOnBaselineMs = fallbackScreenOnBaselineMs
+        )
+        val snapshot = result.snapshot
+        if (result.completedSession != null) {
+            sessionDao.insertSession(result.completedSession)
+        }
+
+        val entity = BatterySampleEntity(
+            timestampMs = snapshot.timestampMs,
+            currentMa = snapshot.currentMa,
+            powerWatts = snapshot.powerWatts,
+            voltageMv = snapshot.voltageMv,
+            temperatureC = snapshot.temperatureC,
+            levelPercent = snapshot.levelPercent,
+            isCharging = snapshot.isCharging,
+            isScreenOn = snapshot.isScreenOn,
+            deepSleepPercent = snapshot.deepSleepPercent,
+            avgCpuMhz = kernelSnapshot.avgCpuMhz,
+            activeWakelockCount = kernelSnapshot.activeWakelockCount
+        )
+        sampleDao.insertSample(entity)
+        val cutoff = snapshot.timestampMs - 24L * 60L * 60L * 1000L
+        sampleDao.pruneOlderThan(cutoff)
+
+        // Evaluate thermal, high-drain, and charge-target alerts
+        AlertMonitor.evaluate(appContext, snapshot, settings)
+        return snapshot
+    }
+
+    suspend fun sampleKernel(useRoot: Boolean): KernelSnapshot = kernelProbe.sampleKernel(useRoot)
+
+    suspend fun resetBatteryStatsRoot(): Boolean = kernelProbe.resetBatteryStatsRoot()
+
+    suspend fun whitelistBatteryOptimizationRoot(): Boolean {
+        val pkg = appContext.packageName
+        return rootShell.execSu("dumpsys deviceidle whitelist +$pkg").isSuccess
+    }
+
+    suspend fun collectAppUsage(
+        useRoot: Boolean,
+        avgCurrentMa: Double,
+        batteryCapacityMah: Double,
+        activeWakelocks: List<ActiveWakelockInfo>
+    ): List<AppUsageTelemetry> = appUsageCollector.collectAppTelemetry(
+        windowMs = 24L * 60L * 60L * 1000L,
+        useRoot = useRoot,
+        avgDeviceCurrentMa = avgCurrentMa,
+        batteryCapacityMah = batteryCapacityMah,
+        activeWakelocks = activeWakelocks
+    )
+
+    suspend fun clearHistory() {
+        sampleDao.clearAll()
+    }
+}
