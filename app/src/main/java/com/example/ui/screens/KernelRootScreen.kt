@@ -88,6 +88,7 @@ fun KernelRootScreen(
     onToggleNotifElectrical: (Boolean) -> Unit,
     onToggleNotifTempVoltage: (Boolean) -> Unit,
     onToggleNotifEta: (Boolean) -> Unit,
+    onToggleAppLogger: (Boolean) -> Unit,
     onCopyAppLogs: () -> Unit,
     onShareAppLogs: () -> Unit,
     onClearAppLogs: () -> Unit,
@@ -326,6 +327,8 @@ fun KernelRootScreen(
                 item(key = "app_logger_card") {
                     AppLoggerCard(
                         logs = appLogs,
+                        loggerEnabled = uiState.settings.appLoggerEnabled,
+                        onToggleLoggerEnabled = onToggleAppLogger,
                         onCopyLogs = onCopyAppLogs,
                         onShareLogs = onShareAppLogs,
                         onClearLogs = onClearAppLogs

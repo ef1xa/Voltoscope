@@ -73,6 +73,10 @@ class TelemetryRepository(context: Context) {
             rootScreenOnMs = kernelSnapshot.rootScreenOnMs,
             rootBatteryRealtimeMs = kernelSnapshot.rootBatteryRealtimeMs,
             rootBatteryUptimeMs = kernelSnapshot.rootBatteryUptimeMs,
+            rootScreenOffRealtimeMs = kernelSnapshot.rootScreenOffRealtimeMs,
+            rootScreenOffUptimeMs = kernelSnapshot.rootScreenOffUptimeMs,
+            rootScreenOnDischargeMah = kernelSnapshot.rootScreenOnDischargeMah,
+            rootScreenOffDischargeMah = kernelSnapshot.rootScreenOffDischargeMah,
             fallbackScreenOnBaselineMs = fallbackScreenOnBaselineMs
         )
         val snapshot = result.snapshot
@@ -114,6 +118,22 @@ class TelemetryRepository(context: Context) {
     }
 
     suspend fun sampleKernel(useRoot: Boolean): KernelSnapshot = kernelProbe.sampleKernel(useRoot)
+
+    suspend fun sampleUnpluggedTimeStats(useRoot: Boolean): KernelSnapshot {
+        if (!useRoot) return KernelSnapshot()
+        val times = kernelProbe.readBatteryTimeStatsOnly() ?: return KernelSnapshot()
+        return KernelSnapshot(
+            rootScreenOnMs = times.screenOnMs,
+            rootBatteryRealtimeMs = times.batteryRealtimeMs,
+            rootBatteryUptimeMs = times.batteryUptimeMs,
+            rootScreenOffRealtimeMs = times.screenOffRealtimeMs,
+            rootScreenOffUptimeMs = times.screenOffUptimeMs,
+            rootScreenOnDischargeMah = times.screenOnDischargeMah,
+            rootScreenOffDischargeMah = times.screenOffDischargeMah,
+            capturedAtMs = System.currentTimeMillis(),
+            rootUsed = true
+        )
+    }
 
     suspend fun resetBatteryStatsRoot(): Boolean {
         val ok = kernelProbe.resetBatteryStatsRoot()

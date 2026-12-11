@@ -38,10 +38,20 @@ object AppLogger {
     private const val MAX_ENTRIES = 300
     private val idCounter = AtomicLong(1L)
 
+    @Volatile
+    private var enabled: Boolean = true
+
     private val _entries = MutableStateFlow<List<AppLogEntry>>(emptyList())
     val entries: StateFlow<List<AppLogEntry>> = _entries.asStateFlow()
 
+    fun setEnabled(isEnabled: Boolean) {
+        enabled = isEnabled
+    }
+
+    fun isEnabled(): Boolean = enabled
+
     fun log(level: AppLogLevel, category: String, message: String) {
+        if (!enabled) return
         val entry = AppLogEntry(
             id = idCounter.getAndIncrement(),
             timestampMs = System.currentTimeMillis(),
@@ -62,7 +72,9 @@ object AppLogger {
 
     fun clear() {
         _entries.value = emptyList()
-        info("Logger", "Diagnostic log cleared")
+        if (enabled) {
+            info("Logger", "Diagnostic log cleared")
+        }
     }
 
     fun exportText(): String {

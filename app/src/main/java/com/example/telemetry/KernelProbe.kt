@@ -65,9 +65,17 @@ class KernelProbe(
             rootScreenOnMs = rootTimes?.screenOnMs,
             rootBatteryRealtimeMs = rootTimes?.batteryRealtimeMs,
             rootBatteryUptimeMs = rootTimes?.batteryUptimeMs,
+            rootScreenOffRealtimeMs = rootTimes?.screenOffRealtimeMs,
+            rootScreenOffUptimeMs = rootTimes?.screenOffUptimeMs,
+            rootScreenOnDischargeMah = rootTimes?.screenOnDischargeMah,
+            rootScreenOffDischargeMah = rootTimes?.screenOffDischargeMah,
             capturedAtMs = now,
             rootUsed = useRoot
         )
+    }
+
+    suspend fun readBatteryTimeStatsOnly(): RootBatteryTimes? = withContext(Dispatchers.IO) {
+        readRootBatteryTimeStats()
     }
 
     suspend fun resetBatteryStatsRoot(): Boolean {
@@ -239,43 +247,122 @@ class KernelProbe(
         return total
     }
 
-    private data class RootBatteryTimes(
+    data class RootBatteryTimes(
         val batteryRealtimeMs: Long?,
         val batteryUptimeMs: Long?,
-        val screenOnMs: Long?
+        val screenOnMs: Long?,
+        val screenOffRealtimeMs: Long? = null,
+        val screenOffUptimeMs: Long? = null,
+        val screenOnDischargeMah: Double? = null,
+        val screenOffDischargeMah: Double? = null
     )
 
+    /**
+     * Parses `dumpsys batterystats` "Statistics since last charge:" block for exact since-unplugged
+     * Screen On, Screen Off, Deep Sleep, Awake, and per-state mAh discharge counters across Android 11-17.
+     * Falls back to strict global-since-last-charge (`0,l`) `--checkin` lines if needed.
+     */
     private suspend fun readRootBatteryTimeStats(): RootBatteryTimes? {
-        val res = rootShell.execSu(
-            "dumpsys batterystats --checkin | grep -E ',(bt|m),' | head -n 8",
-            timeoutMs = 3000L
+        val primaryRes = rootShell.execSu(
+            "dumpsys batterystats 2>/dev/null | sed -n '/Statistics since last charge:/,\$p' | head -n 95; true",
+            timeoutMs = 3500L
         )
-        if (!res.isSuccess || res.stdout.isBlank()) return null
 
         var batteryRealtimeMs: Long? = null
         var batteryUptimeMs: Long? = null
+        var screenOffRealtimeMs: Long? = null
+        var screenOffUptimeMs: Long? = null
         var screenOnMs: Long? = null
+        var screenOnDischargeMah: Double? = null
+        var screenOffDischargeMah: Double? = null
+        var screenDozeDischargeMah = 0.0
 
-        res.stdout.lineSequence().forEach { line ->
-            val cols = line.split(',')
-            if (cols.size < 6) return@forEach
-            when (cols[3]) {
-                "bt" -> {
-                    // Format: 9,0,l,bt,<chargeCount>,<batteryRealtimeMs>,<batteryUptimeMs>,<totalRealtimeMs>,<totalUptimeMs>,...
-                    val btRt = cols.getOrNull(5)?.toLongOrNull()
-                    val btUp = cols.getOrNull(6)?.toLongOrNull()
-                    if (btRt != null && btRt > 0L) batteryRealtimeMs = btRt
-                    if (btUp != null && btUp > 0L) batteryUptimeMs = btUp
+        if (primaryRes.stdout.isNotBlank()) {
+            val timeOnBatteryRegex = Regex(
+                """^Time on battery:\s+([0-9dhms ]+?)\s*\([^)]*\)\s*realtime,\s*([0-9dhms ]+?)\s*\([^)]*\)\s*uptime"""
+            )
+            val timeScreenOffRegex = Regex(
+                """^Time on battery screen off:\s+([0-9dhms ]+?)\s*\([^)]*\)\s*realtime,\s*([0-9dhms ]+?)\s*\([^)]*\)\s*uptime"""
+            )
+            val screenOnRegex = Regex("""^Screen on:\s+([0-9dhms ]+?)\s*\(""")
+            val screenOnMahRegex = Regex("""^Screen on discharge:\s+([0-9.]+)\s*mAh""")
+            val screenOffMahRegex = Regex("""^Screen off discharge:\s+([0-9.]+)\s*mAh""")
+            val screenDozeMahRegex = Regex("""^Screen doze discharge:\s+([0-9.]+)\s*mAh""")
+
+            primaryRes.stdout.lineSequence().forEach { rawLine ->
+                val line = rawLine.trim()
+                if (line.isEmpty()) return@forEach
+
+                timeOnBatteryRegex.find(line)?.let { m ->
+                    batteryRealtimeMs = parseAndroidCompactDuration(m.groupValues[1])
+                    batteryUptimeMs = parseAndroidCompactDuration(m.groupValues[2])
+                    return@forEach
                 }
-                "m" -> {
-                    // Misc section: 9,0,l,m,<screenOnTimeMs>,<phoneOnTimeMs>,...
-                    val scr = cols.getOrNull(4)?.toLongOrNull()
-                    if (scr != null && scr >= 0L) screenOnMs = scr
+                timeScreenOffRegex.find(line)?.let { m ->
+                    screenOffRealtimeMs = parseAndroidCompactDuration(m.groupValues[1])
+                    screenOffUptimeMs = parseAndroidCompactDuration(m.groupValues[2])
+                    return@forEach
+                }
+                screenOnRegex.find(line)?.let { m ->
+                    screenOnMs = parseAndroidCompactDuration(m.groupValues[1])
+                    return@forEach
+                }
+                screenOnMahRegex.find(line)?.let { m ->
+                    screenOnDischargeMah = m.groupValues[1].toDoubleOrNull()
+                    return@forEach
+                }
+                screenOffMahRegex.find(line)?.let { m ->
+                    screenOffDischargeMah = m.groupValues[1].toDoubleOrNull()
+                    return@forEach
+                }
+                screenDozeMahRegex.find(line)?.let { m ->
+                    screenDozeDischargeMah = m.groupValues[1].toDoubleOrNull() ?: 0.0
+                    return@forEach
                 }
             }
         }
+
+        if (screenOffDischargeMah != null && screenDozeDischargeMah > 0.0) {
+            screenOffDischargeMah = screenOffDischargeMah!! + screenDozeDischargeMah
+        }
+
+        // Strict fallback to global since-last-charge (`0,l`) --checkin fields if text parse missed them
+        if (batteryRealtimeMs == null || screenOnMs == null) {
+            val checkinRes = rootShell.execSu(
+                "dumpsys batterystats --checkin 2>/dev/null | grep -E ',0,l,(bt|m),' | head -n 6; true",
+                timeoutMs = 3000L
+            )
+            if (checkinRes.stdout.isNotBlank()) {
+                checkinRes.stdout.lineSequence().forEach { line ->
+                    val cols = line.split(',')
+                    if (cols.size < 6) return@forEach
+                    if (cols[1] != "0" || cols[2] != "l") return@forEach
+                    when (cols[3]) {
+                        "bt" -> {
+                            val btRt = cols.getOrNull(5)?.toLongOrNull()
+                            val btUp = cols.getOrNull(6)?.toLongOrNull()
+                            if (batteryRealtimeMs == null && btRt != null && btRt >= 0L) batteryRealtimeMs = btRt
+                            if (batteryUptimeMs == null && btUp != null && btUp >= 0L) batteryUptimeMs = btUp
+                        }
+                        "m" -> {
+                            val scr = cols.getOrNull(4)?.toLongOrNull()
+                            if (screenOnMs == null && scr != null && scr >= 0L) screenOnMs = scr
+                        }
+                    }
+                }
+            }
+        }
+
         return if (batteryRealtimeMs != null || screenOnMs != null) {
-            RootBatteryTimes(batteryRealtimeMs, batteryUptimeMs, screenOnMs)
+            RootBatteryTimes(
+                batteryRealtimeMs = batteryRealtimeMs,
+                batteryUptimeMs = batteryUptimeMs,
+                screenOnMs = screenOnMs,
+                screenOffRealtimeMs = screenOffRealtimeMs,
+                screenOffUptimeMs = screenOffUptimeMs,
+                screenOnDischargeMah = screenOnDischargeMah,
+                screenOffDischargeMah = screenOffDischargeMah
+            )
         } else null
     }
 

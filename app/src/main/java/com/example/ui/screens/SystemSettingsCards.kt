@@ -343,7 +343,7 @@ fun NativeNotificationCard(
                             text = display.rowNow,
                             style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(2.dp))

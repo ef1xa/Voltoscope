@@ -112,7 +112,8 @@ data class TelemetrySettings(
     val thermalThresholdC: Double = 42.0,
     val highDrainThresholdMa: Double = 1200.0,
     val chargeTargetEnabled: Boolean = false,
-    val chargeTargetPercent: Int = 80
+    val chargeTargetPercent: Int = 80,
+    val appLoggerEnabled: Boolean = true
 )
 
 class TelemetryPreferences(private val context: Context) {
@@ -130,7 +131,7 @@ class TelemetryPreferences(private val context: Context) {
         val KEEP_ALIVE_BG = booleanPreferencesKey("keep_alive_background")
         val NATIVE_NOTIF_ENABLED = booleanPreferencesKey("native_notification_enabled")
         val LOCKSCREEN_NOTIF_ENABLED = booleanPreferencesKey("lockscreen_notification_enabled")
-        val NOTIF_UPDATE_INTERVAL_MS = longPreferencesKey("notif_update_interval_ms")
+        val NOTIF_UPDATE_INTERVAL_MS = longPreferencesKey("notif_update_interval_ms_v2")
         val NOTIF_SHOW_ELECTRICAL = booleanPreferencesKey("notif_show_electrical")
         val NOTIF_SHOW_TEMP_VOLTAGE = booleanPreferencesKey("notif_show_temp_voltage")
         val NOTIF_SHOW_ETA = booleanPreferencesKey("notif_show_eta")
@@ -142,6 +143,7 @@ class TelemetryPreferences(private val context: Context) {
         val HIGH_DRAIN_THRESHOLD_MA = doublePreferencesKey("high_drain_threshold_ma")
         val CHARGE_TARGET_ENABLED = booleanPreferencesKey("charge_target_enabled")
         val CHARGE_TARGET_PERCENT = intPreferencesKey("charge_target_percent")
+        val APP_LOGGER_ENABLED = booleanPreferencesKey("app_logger_enabled")
     }
 
     val settingsFlow: Flow<TelemetrySettings> = context.telemetryDataStore.data.map { prefs ->
@@ -169,7 +171,8 @@ class TelemetryPreferences(private val context: Context) {
             thermalThresholdC = prefs[Keys.THERMAL_THRESHOLD_C] ?: 42.0,
             highDrainThresholdMa = prefs[Keys.HIGH_DRAIN_THRESHOLD_MA] ?: 1200.0,
             chargeTargetEnabled = prefs[Keys.CHARGE_TARGET_ENABLED] ?: false,
-            chargeTargetPercent = prefs[Keys.CHARGE_TARGET_PERCENT] ?: 80
+            chargeTargetPercent = prefs[Keys.CHARGE_TARGET_PERCENT] ?: 80,
+            appLoggerEnabled = prefs[Keys.APP_LOGGER_ENABLED] ?: true
         )
     }
 
@@ -267,5 +270,9 @@ class TelemetryPreferences(private val context: Context) {
 
     suspend fun setChargeTargetPercent(percent: Int) {
         context.telemetryDataStore.edit { it[Keys.CHARGE_TARGET_PERCENT] = percent.coerceIn(50, 100) }
+    }
+
+    suspend fun setAppLoggerEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.APP_LOGGER_ENABLED] = enabled }
     }
 }

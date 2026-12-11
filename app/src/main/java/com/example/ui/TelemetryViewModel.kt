@@ -125,6 +125,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     private fun observePreferencesAndCounts() {
         viewModelScope.launch {
             repository.preferences.settingsFlow.collect { settings ->
+                AppLogger.setEnabled(settings.appLoggerEnabled)
                 _uiState.update { it.copy(settings = settings) }
                 if (!didAutoStartService) {
                     didAutoStartService = true
@@ -183,13 +184,12 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 val state = _uiState.value
                 if (!state.isSamplingPaused) {
                     val useRoot = state.rootInfo.isGranted && state.settings.preferRootProbes
-                    val fallbackSoT = state.appUsageList.sumOf { it.screenOnTimeMs }
                     runCatching {
                         val snapshot = repository.captureAndPersistSample(
                             useRoot = useRoot,
                             settings = state.settings,
                             kernelSnapshot = state.kernelSnapshot,
-                            fallbackScreenOnBaselineMs = fallbackSoT
+                            fallbackScreenOnBaselineMs = 0L
                         )
                         _uiState.update {
                             it.copy(
@@ -670,6 +670,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         val useRoot = state.rootInfo.isGranted && state.settings.preferRootProbes
         runCatching {
             val kernel = repository.sampleKernel(useRoot = useRoot)
+            BatteryMonitorService.updateKernelSnapshot(kernel)
             _uiState.update { it.copy(kernelSnapshot = kernel) }
         }.onFailure { err ->
             AppLogger.error("Kernel", "Kernel probe error: ${err.message}")
@@ -697,6 +698,19 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             repository.clearHistory()
             AppLogger.info("Telemetry", "Telemetry waveform history cleared")
             _uiState.update { it.copy(statusToastMessage = "Telemetry history cleared") }
+        }
+    }
+
+    fun setAppLoggerEnabled(enabled: Boolean) {
+        AppLogger.setEnabled(enabled)
+        if (enabled) {
+            AppLogger.info("Logger", "App logger enabled")
+        }
+        viewModelScope.launch { repository.preferences.setAppLoggerEnabled(enabled) }
+        _uiState.update {
+            it.copy(
+                statusToastMessage = if (enabled) "App logger enabled" else "App logger turned off"
+            )
         }
     }
 

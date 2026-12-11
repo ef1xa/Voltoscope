@@ -68,12 +68,26 @@ class HardwareBatteryProbe(
     private var liveAwakeScreenOffMah = 0.0
     private var liveScreenOffTrackedMs = 0L
     private var baselineInitialized = false
+    private var baselineSeededWithRootSoT = false
     private var baselineScreenOnMah = 0.0
     private var baselineDeepSleepMah = 0.0
     private var baselineAwakeScreenOffMah = 0.0
 
-    private var localScreenOnMs = 0L
-    private var localTrackedStartMs = 0L
+    // Monotonic since-last-unplugged trackers (never fall back to since-boot totals)
+    private var unpluggedTimersInitialized = false
+    private var unpluggedStartElapsedMs = 0L
+    private var unpluggedStartUptimeMs = 0L
+    private var unpluggedScreenOnMs = 0L
+    private var unpluggedStartedByTransition = false
+
+    // Offsets captured on partial-charge unplugs where Android did not reset dumpsys batterystats
+    private var rootOffsetRealtimeMs = 0L
+    private var rootOffsetUptimeMs = 0L
+    private var rootOffsetScreenOnMs = 0L
+    private var rootOffsetScreenOffRealtimeMs = 0L
+    private var rootOffsetScreenOffUptimeMs = 0L
+    private var rootOffsetScreenOnMah = 0.0
+    private var rootOffsetScreenOffMah = 0.0
 
     fun archiveAndResetSession(): BatterySessionEntity? {
         val prev = lastSnapshot
@@ -96,9 +110,12 @@ class HardwareBatteryProbe(
         liveAwakeScreenOffMah = 0.0
         liveScreenOffTrackedMs = 0L
         baselineInitialized = false
+        baselineSeededWithRootSoT = false
         baselineScreenOnMah = 0.0
         baselineDeepSleepMah = 0.0
         baselineAwakeScreenOffMah = 0.0
+        unpluggedTimersInitialized = false
+        unpluggedScreenOnMs = 0L
         return archived
     }
 
@@ -146,6 +163,10 @@ class HardwareBatteryProbe(
         rootScreenOnMs: Long? = null,
         rootBatteryRealtimeMs: Long? = null,
         rootBatteryUptimeMs: Long? = null,
+        rootScreenOffRealtimeMs: Long? = null,
+        rootScreenOffUptimeMs: Long? = null,
+        rootScreenOnDischargeMah: Double? = null,
+        rootScreenOffDischargeMah: Double? = null,
         fallbackScreenOnBaselineMs: Long = 0L
     ): BatterySampleOutput = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -273,43 +294,97 @@ class HardwareBatteryProbe(
 
         val rawWallDtMs = if (lastSampleTimeMs > 0L) (now - lastSampleTimeMs).coerceAtLeast(0L) else 0L
         val sampleDtMs = rawWallDtMs.coerceAtMost(60_000L)
-        if (localTrackedStartMs == 0L) {
-            localTrackedStartMs = now
-        } else if (isScreenOn) {
-            localScreenOnMs += sampleDtMs
+
+        val isUnplugTransition = sessionInitialized && sessionCharging && !isCharging
+        val isPlugTransition = sessionInitialized && !sessionCharging && isCharging
+
+        // Reset monotonic unplugged counters strictly when unplugging from charger
+        if (!unpluggedTimersInitialized || isUnplugTransition) {
+            unpluggedTimersInitialized = true
+            unpluggedStartElapsedMs = bootElapsedMs
+            unpluggedStartUptimeMs = bootUptimeMs
+            unpluggedScreenOnMs = 0L
+            if (isUnplugTransition) {
+                unpluggedStartedByTransition = true
+                // Capture current root batterystats as baseline in case this was a short partial charge
+                // that did not trigger Android's automatic batterystats reset
+                rootOffsetRealtimeMs = rootBatteryRealtimeMs ?: 0L
+                rootOffsetUptimeMs = rootBatteryUptimeMs ?: 0L
+                rootOffsetScreenOnMs = rootScreenOnMs ?: 0L
+                rootOffsetScreenOffRealtimeMs = rootScreenOffRealtimeMs ?: 0L
+                rootOffsetScreenOffUptimeMs = rootScreenOffUptimeMs ?: 0L
+                rootOffsetScreenOnMah = rootScreenOnDischargeMah ?: 0.0
+                rootOffsetScreenOffMah = rootScreenOffDischargeMah ?: 0.0
+            }
+        } else if (!isCharging && isScreenOn) {
+            unpluggedScreenOnMs += sampleDtMs
+        }
+
+        // If Android automatically reset dumpsys batterystats (values dropped below offset), clear offsets
+        if (rootBatteryRealtimeMs != null && rootBatteryRealtimeMs < rootOffsetRealtimeMs) {
+            rootOffsetRealtimeMs = 0L
+            rootOffsetUptimeMs = 0L
+            rootOffsetScreenOnMs = 0L
+            rootOffsetScreenOffRealtimeMs = 0L
+            rootOffsetScreenOffUptimeMs = 0L
+            rootOffsetScreenOnMah = 0.0
+            rootOffsetScreenOffMah = 0.0
         }
 
         val totalTimeMs: Long
-        val awakeTimeMs: Long
-        val deepSleepMs: Long
         val screenOnTimeMs: Long
+        val screenOffTimeMs: Long
+        val awakeScreenOffMs: Long
+        val deepSleepMs: Long
+        val awakeTimeMs: Long
         val timeStatsSource: String
+        val hasRootBatteryStats = rootBatteryRealtimeMs != null && rootScreenOnMs != null
 
-        if (rootBatteryRealtimeMs != null && rootBatteryRealtimeMs > 0L && rootScreenOnMs != null) {
-            totalTimeMs = rootBatteryRealtimeMs
-            awakeTimeMs = (rootBatteryUptimeMs ?: bootUptimeMs).coerceAtMost(totalTimeMs)
-            deepSleepMs = (totalTimeMs - awakeTimeMs).coerceAtLeast(0L)
-            screenOnTimeMs = rootScreenOnMs.coerceIn(0L, totalTimeMs)
-            timeStatsSource = "Root batterystats"
+        if (hasRootBatteryStats) {
+            val adjRealtime = (rootBatteryRealtimeMs!! - rootOffsetRealtimeMs).coerceAtLeast(0L)
+            val adjUptime = ((rootBatteryUptimeMs ?: 0L) - rootOffsetUptimeMs).coerceIn(0L, adjRealtime)
+            val adjScreenOn = (rootScreenOnMs!! - rootOffsetScreenOnMs).coerceIn(0L, adjRealtime)
+            val adjScreenOffRt = if (rootScreenOffRealtimeMs != null) {
+                (rootScreenOffRealtimeMs - rootOffsetScreenOffRealtimeMs).coerceIn(0L, adjRealtime)
+            } else {
+                (adjRealtime - adjScreenOn).coerceAtLeast(0L)
+            }
+            val adjAwakeOff = if (rootScreenOffUptimeMs != null) {
+                (rootScreenOffUptimeMs - rootOffsetScreenOffUptimeMs).coerceIn(0L, adjScreenOffRt)
+            } else {
+                (adjUptime - adjScreenOn).coerceIn(0L, adjScreenOffRt)
+            }
+
+            totalTimeMs = adjRealtime
+            screenOnTimeMs = adjScreenOn
+            screenOffTimeMs = adjScreenOffRt
+            awakeScreenOffMs = adjAwakeOff
+            deepSleepMs = (screenOffTimeMs - awakeScreenOffMs).coerceAtLeast(0L)
+            awakeTimeMs = (screenOnTimeMs + awakeScreenOffMs).coerceAtMost(totalTimeMs)
+            timeStatsSource = "Root batterystats (unplugged)"
         } else {
-            totalTimeMs = bootElapsedMs
-            awakeTimeMs = bootUptimeMs.coerceAtMost(totalTimeMs)
-            deepSleepMs = (totalTimeMs - awakeTimeMs).coerceAtLeast(0L)
-            screenOnTimeMs = maxOf(fallbackScreenOnBaselineMs, localScreenOnMs).coerceIn(0L, awakeTimeMs)
-            timeStatsSource = if (fallbackScreenOnBaselineMs > 0L) "SystemClock + UsageStats" else "SystemClock"
+            // Strictly track since unplug / monitor start — never show boot-wide elapsedRealtime or 24h UsageStats
+            val sinceUnplugTotal = (bootElapsedMs - unpluggedStartElapsedMs).coerceAtLeast(0L)
+            val sinceUnplugAwake = (bootUptimeMs - unpluggedStartUptimeMs).coerceIn(0L, sinceUnplugTotal)
+            totalTimeMs = sinceUnplugTotal
+            screenOnTimeMs = unpluggedScreenOnMs.coerceIn(0L, sinceUnplugAwake)
+            screenOffTimeMs = (totalTimeMs - screenOnTimeMs).coerceAtLeast(0L)
+            awakeScreenOffMs = (sinceUnplugAwake - screenOnTimeMs).coerceIn(0L, screenOffTimeMs)
+            deepSleepMs = (screenOffTimeMs - awakeScreenOffMs).coerceAtLeast(0L)
+            awakeTimeMs = (screenOnTimeMs + awakeScreenOffMs).coerceAtMost(totalTimeMs)
+            timeStatsSource = if (unpluggedStartedByTransition) "Since Unplug" else "Live Session"
         }
 
-        val screenOffTimeMs = (totalTimeMs - screenOnTimeMs).coerceAtLeast(0L)
-        val awakeScreenOffMs = (awakeTimeMs - screenOnTimeMs).coerceAtLeast(0L)
-        val deepSleepPercent = ((deepSleepMs.toFloat() / totalTimeMs.coerceAtLeast(1L).toFloat()) * 100f)
-            .coerceIn(0f, 100f)
+        val deepSleepPercent = if (totalTimeMs > 0L) {
+            ((deepSleepMs.toFloat() / totalTimeMs.toFloat()) * 100f).coerceIn(0f, 100f)
+        } else 0f
 
         val effectiveCapacity = (fullChargeCapacityMah ?: designCapacityMah ?: 4000).toDouble()
             .coerceAtLeast(500.0)
 
         // Update Active Charging / Discharging Session & archive automatically on plug state change
         var completedSession: BatterySessionEntity? = null
-        if (!sessionInitialized || sessionCharging != isCharging) {
+        if (!sessionInitialized || isUnplugTransition || isPlugTransition) {
             val wasInitialized = sessionInitialized
             if (wasInitialized && lastSnapshot != null) {
                 completedSession = buildSessionEntity(lastSnapshot!!, minDurationMs = 10_000L)
@@ -344,6 +419,10 @@ class HardwareBatteryProbe(
                 liveAwakeScreenOffMah = 0.0
                 liveScreenOffTrackedMs = 0L
                 baselineInitialized = false
+                baselineSeededWithRootSoT = false
+                baselineScreenOnMah = 0.0
+                baselineDeepSleepMah = 0.0
+                baselineAwakeScreenOffMah = 0.0
             }
             prevChargeCounterMah = chargeCounterMah
             prevDeepSleepMs = deepSleepMs
@@ -360,7 +439,7 @@ class HardwareBatteryProbe(
             sessionTempSum += temperatureC
             sessionSampleCount++
 
-            // Attribute discharge energy into Screen On vs Screen Off (Deep Sleep + Awake)
+            // Attribute live discharge energy into Screen On vs Screen Off (Deep Sleep + Awake)
             if (!isCharging && rawWallDtMs > 0L) {
                 val hardwareDropMah = if (prevChargeCounterMah > 0.0 && chargeCounterMah > 0.0) {
                     (prevChargeCounterMah - chargeCounterMah).takeIf { it in 0.02..(effectiveCapacity * 0.25) }
@@ -374,7 +453,6 @@ class HardwareBatteryProbe(
                 } else {
                     liveScreenOffTrackedMs += rawWallDtMs
                     val awakeDeltaMs = (rawWallDtMs - deepSleepDeltaMs).coerceAtLeast(0L)
-                    // Deep sleep typically draws ~15 mA vs screen-off awake ~85 mA
                     val weightedSleep = deepSleepDeltaMs * 0.15
                     val weightedAwake = awakeDeltaMs * 0.85
                     val totalWeight = weightedSleep + weightedAwake
@@ -393,28 +471,62 @@ class HardwareBatteryProbe(
             lastSampleTimeMs = now
         }
 
-        // Seed initial proportional baseline for time already elapsed before VoltScope opened
-        if (!baselineInitialized && totalTimeMs > 0L) {
-            baselineInitialized = true
-            val estimatedUsedSinceFullMah = ((100 - levelPercent).coerceAtLeast(0) / 100.0) * effectiveCapacity
-            val wScreenOn = screenOnTimeMs * 1.00
-            val wAwakeOff = awakeScreenOffMs * 0.24
-            val wDeepSleep = deepSleepMs * 0.035
-            val totalWeight = wScreenOn + wAwakeOff + wDeepSleep
-            if (estimatedUsedSinceFullMah > 0.0 && totalWeight > 0.0) {
-                baselineScreenOnMah = estimatedUsedSinceFullMah * (wScreenOn / totalWeight)
-                baselineAwakeScreenOffMah = estimatedUsedSinceFullMah * (wAwakeOff / totalWeight)
-                baselineDeepSleepMah = estimatedUsedSinceFullMah * (wDeepSleep / totalWeight)
+        // Compute Screen On / Screen Off / Deep Sleep / Awake consumption since last unplugged
+        val rawScreenOnUsedMah: Double
+        val rawDeepSleepUsedMah: Double
+        val rawAwakeScreenOffUsedMah: Double
+
+        if (rootScreenOnDischargeMah != null && rootScreenOffDischargeMah != null) {
+            // Exact hardware discharge telemetry directly from Android kernel batterystats
+            val adjOnMah = (rootScreenOnDischargeMah - rootOffsetScreenOnMah).coerceAtLeast(0.0)
+            val adjOffMah = (rootScreenOffDischargeMah - rootOffsetScreenOffMah).coerceAtLeast(0.0)
+            val wSleep = deepSleepMs * 0.15
+            val wAwake = awakeScreenOffMs * 0.85
+            val wTotal = wSleep + wAwake
+            rawScreenOnUsedMah = adjOnMah
+            if (wTotal > 0.0) {
+                rawDeepSleepUsedMah = adjOffMah * (wSleep / wTotal)
+                rawAwakeScreenOffUsedMah = adjOffMah * (wAwake / wTotal)
             } else {
-                baselineScreenOnMah = 0.0
-                baselineAwakeScreenOffMah = 0.0
-                baselineDeepSleepMah = 0.0
+                rawDeepSleepUsedMah = 0.0
+                rawAwakeScreenOffUsedMah = adjOffMah
             }
+        } else {
+            // Only seed historical proportional baseline when we have verified root unplugged timers
+            // (and re-seed if root SoT arrives after launch so we never dump 80%+ into Awake at startup)
+            if (hasRootBatteryStats && !unpluggedStartedByTransition && (!baselineInitialized || !baselineSeededWithRootSoT) && totalTimeMs > 0L) {
+                baselineInitialized = true
+                baselineSeededWithRootSoT = true
+                val estimatedUsedSinceFullMah = ((100 - levelPercent).coerceAtLeast(0) / 100.0) * effectiveCapacity
+                val wScreenOn = screenOnTimeMs * 1.00
+                val wAwakeOff = awakeScreenOffMs * 0.22
+                val wDeepSleep = deepSleepMs * 0.03
+                val totalWeight = wScreenOn + wAwakeOff + wDeepSleep
+                if (estimatedUsedSinceFullMah > 0.0 && totalWeight > 0.0) {
+                    baselineScreenOnMah = estimatedUsedSinceFullMah * (wScreenOn / totalWeight)
+                    baselineAwakeScreenOffMah = estimatedUsedSinceFullMah * (wAwakeOff / totalWeight)
+                    baselineDeepSleepMah = estimatedUsedSinceFullMah * (wDeepSleep / totalWeight)
+                } else {
+                    baselineScreenOnMah = 0.0
+                    baselineAwakeScreenOffMah = 0.0
+                    baselineDeepSleepMah = 0.0
+                }
+            }
+            rawScreenOnUsedMah = baselineScreenOnMah + liveScreenOnMah
+            rawDeepSleepUsedMah = baselineDeepSleepMah + liveDeepSleepMah
+            rawAwakeScreenOffUsedMah = baselineAwakeScreenOffMah + liveAwakeScreenOffMah
         }
 
-        val screenOnUsedMah = baselineScreenOnMah + liveScreenOnMah
-        val deepSleepUsedMah = baselineDeepSleepMah + liveDeepSleepMah
-        val awakeScreenOffUsedMah = baselineAwakeScreenOffMah + liveAwakeScreenOffMah
+        // Guard against any combined discharge exceeding 100% of battery capacity
+        val maxCycleMah = effectiveCapacity
+        val totalUsedMah = rawScreenOnUsedMah + rawDeepSleepUsedMah + rawAwakeScreenOffUsedMah
+        val scaleFactor = if (totalUsedMah > maxCycleMah && totalUsedMah > 0.0) {
+            maxCycleMah / totalUsedMah
+        } else 1.0
+
+        val screenOnUsedMah = rawScreenOnUsedMah * scaleFactor
+        val deepSleepUsedMah = rawDeepSleepUsedMah * scaleFactor
+        val awakeScreenOffUsedMah = rawAwakeScreenOffUsedMah * scaleFactor
         val screenOffUsedMah = deepSleepUsedMah + awakeScreenOffUsedMah
 
         val screenOnUsedPercent = (screenOnUsedMah / effectiveCapacity) * 100.0

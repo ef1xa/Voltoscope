@@ -177,6 +177,10 @@ data class KernelSnapshot(
     val rootScreenOnMs: Long? = null,
     val rootBatteryRealtimeMs: Long? = null,
     val rootBatteryUptimeMs: Long? = null,
+    val rootScreenOffRealtimeMs: Long? = null,
+    val rootScreenOffUptimeMs: Long? = null,
+    val rootScreenOnDischargeMah: Double? = null,
+    val rootScreenOffDischargeMah: Double? = null,
     val capturedAtMs: Long = 0L,
     val rootUsed: Boolean = false
 ) {

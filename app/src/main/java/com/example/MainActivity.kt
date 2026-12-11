@@ -588,6 +588,7 @@ private fun VoltScopeAppContent(
                                     onToggleNotifElectrical = viewModel::setNotifShowElectrical,
                                     onToggleNotifTempVoltage = viewModel::setNotifShowTempVoltage,
                                     onToggleNotifEta = viewModel::setNotifShowEta,
+                                    onToggleAppLogger = viewModel::setAppLoggerEnabled,
                                     onCopyAppLogs = copyAppLogs,
                                     onShareAppLogs = shareAppLogs,
                                     onClearAppLogs = viewModel::clearAppLogs

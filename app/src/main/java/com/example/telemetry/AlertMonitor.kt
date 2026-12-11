@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.util.TypedValue
 import android.widget.RemoteViews
@@ -183,14 +184,14 @@ object AlertMonitor {
         )
 
         val socColor = BatteryMonitorService.socColorForLevel(snapshot.levelPercent)
+        val borderColor = Color.argb(170, Color.red(socColor), Color.green(socColor), Color.blue(socColor))
+        val socPillBitmap = BatteryMonitorService.createSocPillBitmap(snapshot.levelPercent, snapshot.isCharging)
         val bodySp = fontSizeSp.coerceIn(10, 20).toFloat()
-        val headerSp = (bodySp + 0.5f).coerceAtMost(21f)
-        val socText = if (snapshot.isCharging) "⚡${snapshot.levelPercent}%" else "${snapshot.levelPercent}%"
+        val headerSp = (bodySp + 1f).coerceAtMost(21f)
 
         val alertViews = RemoteViews(context.packageName, R.layout.notification_battery_alert).apply {
-            setTextViewText(R.id.alert_soc_pill, socText)
-            setTextColor(R.id.alert_soc_pill, socColor)
-            setTextViewTextSize(R.id.alert_soc_pill, TypedValue.COMPLEX_UNIT_SP, headerSp)
+            setInt(R.id.alert_card_border, "setColorFilter", borderColor)
+            setImageViewBitmap(R.id.alert_soc_pill_img, socPillBitmap)
 
             setTextViewText(R.id.alert_title, title)
             setTextViewTextSize(R.id.alert_title, TypedValue.COMPLEX_UNIT_SP, headerSp)
@@ -202,7 +203,6 @@ object AlertMonitor {
         val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
             .setSmallIcon(BatteryMonitorService.createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
             .setColor(socColor)
-            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .setCustomContentView(alertViews)
             .setCustomBigContentView(alertViews)
             .setCustomHeadsUpContentView(alertViews)

@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.example.telemetry.AppLogEntry
 import com.example.telemetry.AppLogLevel
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPillBadge
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTelemetryColors
@@ -51,6 +53,8 @@ import java.util.Locale
 @Composable
 fun AppLoggerCard(
     logs: List<AppLogEntry>,
+    loggerEnabled: Boolean,
+    onToggleLoggerEnabled: (Boolean) -> Unit,
     onCopyLogs: () -> Unit,
     onShareLogs: () -> Unit,
     onClearLogs: () -> Unit,
@@ -72,9 +76,13 @@ fun AppLoggerCard(
     TelemetryCard(modifier = modifier) {
         SectionHeader(
             title = "App Logger",
-            subtitle = "${filtered.size} diagnostic events captured",
+            subtitle = if (loggerEnabled) {
+                "${filtered.size} diagnostic events captured"
+            } else {
+                "Paused — new events are not being recorded"
+            },
             icon = Icons.Filled.Terminal,
-            accentColor = sem.pillAccent,
+            accentColor = if (loggerEnabled) sem.pillAccent else sem.mutedText,
             trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     IconButton(
@@ -113,6 +121,61 @@ fun AppLoggerCard(
                 }
             }
         )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = sem.surfaceElevated,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (loggerEnabled) sem.emerald.copy(alpha = 0.35f) else sem.border.copy(alpha = 0.5f)
+            ),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Diagnostic logging",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        StatusPillBadge(
+                            label = if (loggerEnabled) "On" else "Off",
+                            color = if (loggerEnabled) sem.emerald else sem.mutedText,
+                            pulsing = loggerEnabled
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (loggerEnabled) {
+                            "Recording root, service, theme, and session events"
+                        } else {
+                            "Turn off to save memory and skip diagnostic log capture"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Switch(
+                    checked = loggerEnabled,
+                    onCheckedChange = onToggleLoggerEnabled,
+                    modifier = Modifier.testTag("app_logger_enabled_switch")
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(10.dp))
 
