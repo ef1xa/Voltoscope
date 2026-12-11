@@ -15,6 +15,8 @@ import com.example.data.TelemetrySettings
 import com.example.service.BatteryMonitorService
 import com.example.telemetry.AlertMonitor
 import com.example.telemetry.AppFilterMode
+import com.example.telemetry.AppLogEntry
+import com.example.telemetry.AppLogger
 import com.example.telemetry.AppSortMode
 import com.example.telemetry.AppUsageTelemetry
 import com.example.telemetry.BatterySnapshot
@@ -23,7 +25,6 @@ import com.example.telemetry.RootInfo
 import com.example.telemetry.RootState
 import com.example.telemetry.SessionFilterMode
 import com.example.telemetry.TelemetryAlertEvent
-import com.example.telemetry.TelemetrySimulator
 import com.example.telemetry.TelemetryTimeframe
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -31,7 +32,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -47,7 +47,8 @@ enum class AppDestination(val route: String) {
 
 data class TelemetryUiState(
     val activeTab: AppDestination = AppDestination.LIVE,
-    val isSimulationMode: Boolean = TelemetrySimulator.isLikelyEmulator(),
+    val analyticsSectionIndex: Int = 0, // 0 = Graphs, 1 = Sessions, 2 = Diagnostics
+    val systemSectionIndex: Int = 0,    // 0 = General, 1 = Appearance, 2 = App Logger
     val rootInfo: RootInfo = RootInfo(),
     val hasUsageAccess: Boolean = false,
     val isIgnoringBatteryOptimizations: Boolean = false,
@@ -74,68 +75,36 @@ data class TelemetryUiState(
 class TelemetryViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = TelemetryRepository(application)
-    private val initialSimMode = TelemetrySimulator.isLikelyEmulator()
 
-    private val _uiState = MutableStateFlow(
-        TelemetryUiState(
-            isSimulationMode = initialSimMode,
-            selectedTimeframe = if (initialSimMode) TelemetryTimeframe.HOUR_24 else TelemetryTimeframe.LIVE_1M
-        )
-    )
+    private val _uiState = MutableStateFlow(TelemetryUiState())
     val uiState: StateFlow<TelemetryUiState> = _uiState.asStateFlow()
 
-    private val _simModeFlow = MutableStateFlow(initialSimMode)
-    private val _timeframeFlow = MutableStateFlow(
-        if (initialSimMode) TelemetryTimeframe.HOUR_24 else TelemetryTimeframe.LIVE_1M
-    )
-
-    private val _simSamples = MutableStateFlow(TelemetrySimulator.buildInitialSamples())
-    private val _simSessions = MutableStateFlow(TelemetrySimulator.buildSessionHistory())
-    private val _simAlerts = MutableStateFlow(TelemetrySimulator.buildSampleAlerts())
-    private var simTick = 0
-    private var didAutoStartKeepAlive = false
-
-    private val realRecentSamples = repository.observeRecentSamples(limit = 75)
-    private val realHistorySamples = _timeframeFlow.flatMapLatest { tf ->
-        val since = System.currentTimeMillis() - tf.durationMs
-        repository.observeSamplesSince(since)
-    }
-    private val realSessionHistory = repository.observeSessionHistory(limit = 60)
+    private val _timeframeFlow = MutableStateFlow(TelemetryTimeframe.LIVE_1M)
+    private var didAutoStartService = false
 
     val liveOscilloscopeSamples: StateFlow<List<BatterySampleEntity>> =
-        combine(_simModeFlow, _simSamples, realRecentSamples) { isSim, simList, realList ->
-            if (isSim) simList.takeLast(75) else realList
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        repository.observeRecentSamples(limit = 75)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val chartHistorySamples: StateFlow<List<BatterySampleEntity>> =
-        combine(_simModeFlow, _timeframeFlow, _simSamples, realHistorySamples) { isSim, tf, simList, realList ->
-            if (isSim) {
-                val cutoff = System.currentTimeMillis() - tf.durationMs
-                val filtered = simList.filter { it.timestampMs >= cutoff }
-                if (filtered.size >= 2) filtered else simList.takeLast(20)
-            } else {
-                realList
-            }
+        _timeframeFlow.flatMapLatest { tf ->
+            val since = System.currentTimeMillis() - tf.durationMs
+            repository.observeSamplesSince(since)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val sessionHistory: StateFlow<List<BatterySessionEntity>> =
-        combine(_simModeFlow, _simSessions, realSessionHistory) { isSim, simList, realList ->
-            if (isSim) simList else realList
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        repository.observeSessionHistory(limit = 60)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val alertHistory: StateFlow<List<TelemetryAlertEvent>> =
-        combine(_simModeFlow, _simAlerts, AlertMonitor.alertHistory) { isSim, simList, realList ->
-            if (isSim) simList else realList
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val alertHistory: StateFlow<List<TelemetryAlertEvent>> = AlertMonitor.alertHistory
+
+    val appLogs: StateFlow<List<AppLogEntry>> = AppLogger.entries
 
     init {
+        AppLogger.info("App", "VoltScope started — initializing live hardware telemetry")
         _uiState.update { it.copy(isIgnoringBatteryOptimizations = checkBatteryOptimizationIgnored()) }
         observePreferencesAndCounts()
-        if (initialSimMode) {
-            applySimulationStateNow()
-        } else {
-            probeRootAndInitialize()
-        }
+        probeRootAndInitialize()
         startLiveSamplingLoop()
         startKernelAndAppPeriodicLoop()
     }
@@ -147,62 +116,15 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             .getOrDefault(false)
     }
 
-    private fun applySimulationStateNow() {
-        val now = System.currentTimeMillis()
-        _uiState.update {
-            it.copy(
-                isSimulationMode = true,
-                rootInfo = TelemetrySimulator.buildRootInfo(now),
-                hasUsageAccess = true,
-                liveSnapshot = TelemetrySimulator.buildLiveSnapshot(simTick, now),
-                kernelSnapshot = TelemetrySimulator.buildKernelSnapshot(simTick, now),
-                appUsageList = TelemetrySimulator.buildAppUsageList(now),
-                totalSamplesLogged = _simSamples.value.size
-            )
-        }
-    }
-
-    fun toggleSimulationMode() {
-        val nextSim = !_uiState.value.isSimulationMode
-        _simModeFlow.value = nextSim
-        if (nextSim) {
-            simTick = 0
-            _simSamples.value = TelemetrySimulator.buildInitialSamples()
-            _simSessions.value = TelemetrySimulator.buildSessionHistory()
-            _simAlerts.value = TelemetrySimulator.buildSampleAlerts()
-            _timeframeFlow.value = TelemetryTimeframe.HOUR_24
-            _uiState.update {
-                it.copy(
-                    isSimulationMode = true,
-                    selectedTimeframe = TelemetryTimeframe.HOUR_24,
-                    inspectedApp = null,
-                    statusToastMessage = "10% Drain Emulator Simulation enabled"
-                )
-            }
-            applySimulationStateNow()
-        } else {
-            _timeframeFlow.value = TelemetryTimeframe.LIVE_1M
-            _uiState.update {
-                it.copy(
-                    isSimulationMode = false,
-                    selectedTimeframe = TelemetryTimeframe.LIVE_1M,
-                    inspectedApp = null,
-                    appUsageList = emptyList(),
-                    kernelSnapshot = KernelSnapshot(),
-                    statusToastMessage = "Switched to Live Hardware Telemetry"
-                )
-            }
-            probeRootAndInitialize()
-        }
-    }
-
     private fun observePreferencesAndCounts() {
         viewModelScope.launch {
             repository.preferences.settingsFlow.collect { settings ->
                 _uiState.update { it.copy(settings = settings) }
-                if (!didAutoStartKeepAlive) {
-                    didAutoStartKeepAlive = true
-                    if (settings.keepAliveBackground && !BatteryMonitorService.isRunning.value) {
+                if (!didAutoStartService) {
+                    didAutoStartService = true
+                    if ((settings.keepAliveBackground || settings.nativeNotificationEnabled) &&
+                        !BatteryMonitorService.isRunning.value
+                    ) {
                         runCatching { BatteryMonitorService.start(getApplication()) }
                     }
                 }
@@ -210,9 +132,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         }
         viewModelScope.launch {
             repository.observeTotalSampleCount().collect { count ->
-                if (!_uiState.value.isSimulationMode) {
-                    _uiState.update { it.copy(totalSamplesLogged = count) }
-                }
+                _uiState.update { it.copy(totalSamplesLogged = count) }
             }
         }
         viewModelScope.launch {
@@ -231,6 +151,11 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
             val root = repository.probeRoot()
+            if (root.isGranted) {
+                AppLogger.root("Root", "Root granted: ${root.suVersion} (${root.uidSummary})")
+            } else {
+                AppLogger.info("Root", "Running in standard mode: ${root.errorHint.ifBlank { "no su detected" }}")
+            }
             val usageGranted = if (root.isGranted && !repository.hasUsageAccess()) {
                 repository.grantUsageAccessViaRoot()
             } else {
@@ -247,98 +172,34 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             while (isActive) {
                 val state = _uiState.value
                 if (!state.isSamplingPaused) {
-                    if (state.isSimulationMode) {
-                        simTick++
-                        val now = System.currentTimeMillis()
-                        val tickSample = TelemetrySimulator.nextLiveTickSample(simTick, now)
-                        val simSnap = TelemetrySimulator.buildLiveSnapshot(simTick, now)
-                        _simSamples.update { (it + tickSample).takeLast(140) }
+                    val useRoot = state.rootInfo.isGranted && state.settings.preferRootProbes
+                    val fallbackSoT = state.appUsageList.sumOf { it.screenOnTimeMs }
+                    runCatching {
+                        val snapshot = repository.captureAndPersistSample(
+                            useRoot = useRoot,
+                            settings = state.settings,
+                            kernelSnapshot = state.kernelSnapshot,
+                            fallbackScreenOnBaselineMs = fallbackSoT
+                        )
                         _uiState.update {
                             it.copy(
-                                liveSnapshot = simSnap,
-                                kernelSnapshot = TelemetrySimulator.buildKernelSnapshot(simTick, now),
-                                totalSamplesLogged = _simSamples.value.size
+                                liveSnapshot = snapshot,
+                                hasUsageAccess = repository.hasUsageAccess()
                             )
                         }
-                        if (state.settings.nativeNotificationEnabled) {
+                        if (state.settings.nativeNotificationEnabled || state.isBgServiceRunning) {
                             BatteryMonitorService.postNativeStatusNotification(
                                 getApplication(),
-                                simSnap,
+                                snapshot,
                                 state.settings
                             )
                         }
-                    } else {
-                        val useRoot = state.rootInfo.isGranted && state.settings.preferRootProbes
-                        val fallbackSoT = state.appUsageList.sumOf { it.screenOnTimeMs }
-                        runCatching {
-                            val snapshot = repository.captureAndPersistSample(
-                                useRoot = useRoot,
-                                settings = state.settings,
-                                kernelSnapshot = state.kernelSnapshot,
-                                fallbackScreenOnBaselineMs = fallbackSoT
-                            )
-                            _uiState.update {
-                                it.copy(
-                                    liveSnapshot = snapshot,
-                                    hasUsageAccess = repository.hasUsageAccess()
-                                )
-                            }
-                            if (state.settings.nativeNotificationEnabled) {
-                                BatteryMonitorService.postNativeStatusNotification(
-                                    getApplication(),
-                                    snapshot,
-                                    state.settings
-                                )
-                            }
-                        }
+                    }.onFailure { err ->
+                        AppLogger.error("Battery", "Sample capture failed: ${err.message}")
                     }
                 }
                 val interval = _uiState.value.settings.samplingIntervalMs.coerceAtLeast(1000L)
                 delay(interval)
-            }
-        }
-    }
-
-    fun resetChargeSession() {
-        viewModelScope.launch {
-            if (_uiState.value.isSimulationMode) {
-                val snap = _uiState.value.liveSnapshot
-                val now = System.currentTimeMillis()
-                val manual = BatterySessionEntity(
-                    id = now,
-                    isCharging = snap.isCharging,
-                    pluggedSource = snap.pluggedSource,
-                    startTimeMs = now - snap.sessionElapsedMs,
-                    endTimeMs = now,
-                    durationMs = snap.sessionElapsedMs,
-                    startLevel = (snap.levelPercent - snap.sessionLevelDelta).coerceIn(0, 100),
-                    endLevel = snap.levelPercent,
-                    levelDelta = snap.sessionLevelDelta,
-                    mahDelta = snap.sessionMahDelta,
-                    screenOnMs = snap.screenOnTimeMs,
-                    screenOffMs = snap.screenOffTimeMs,
-                    deepSleepMs = snap.deepSleepMs,
-                    avgPowerWatts = snap.powerWatts,
-                    peakPowerWatts = snap.sessionPeakWatts,
-                    avgCurrentMa = snap.averageCurrentMa,
-                    peakAmps = snap.sessionPeakAmps,
-                    avgTempC = snap.temperatureC,
-                    maxTempC = snap.temperatureC + 3.2,
-                    ratePercentPerHr = snap.sessionRatePercentPerHr
-                )
-                _simSessions.update { listOf(manual) + it }
-                _uiState.update { it.copy(statusToastMessage = "Simulated 10% session saved to History") }
-                return@launch
-            }
-            val archived = repository.archiveAndResetChargeSession()
-            _uiState.update {
-                it.copy(
-                    statusToastMessage = if (archived) {
-                        "Session saved to History & reset"
-                    } else {
-                        "Charge/discharge session reset"
-                    }
-                )
             }
         }
     }
@@ -349,7 +210,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             var tick = 0
             while (isActive) {
                 val state = _uiState.value
-                if (!state.isSamplingPaused && !state.isSimulationMode) {
+                if (!state.isSamplingPaused) {
                     refreshKernelSilent()
                     if (tick % 3 == 0) {
                         refreshAppUsageSilent()
@@ -363,21 +224,43 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectTab(tab: AppDestination) {
         _uiState.update { it.copy(activeTab = tab) }
-        if (!_uiState.value.isSimulationMode) {
-            when (tab) {
-                AppDestination.APPS -> refreshAppUsageNow()
-                AppDestination.KERNEL -> refreshKernelNow()
-                else -> Unit
-            }
+        when (tab) {
+            AppDestination.APPS -> refreshAppUsageNow()
+            AppDestination.CHARTS -> refreshKernelNow()
+            else -> Unit
+        }
+    }
+
+    fun openAnalyticsSection(sectionIndex: Int) {
+        _uiState.update {
+            it.copy(
+                activeTab = AppDestination.CHARTS,
+                analyticsSectionIndex = sectionIndex.coerceIn(0, 2)
+            )
+        }
+        if (sectionIndex == 2) refreshKernelNow()
+    }
+
+    fun selectAnalyticsSection(sectionIndex: Int) {
+        _uiState.update { it.copy(analyticsSectionIndex = sectionIndex.coerceIn(0, 2)) }
+        if (sectionIndex == 2) refreshKernelNow()
+    }
+
+    fun selectSystemSection(sectionIndex: Int) {
+        _uiState.update { it.copy(systemSectionIndex = sectionIndex.coerceIn(0, 2)) }
+    }
+
+    fun openSystemSection(sectionIndex: Int) {
+        _uiState.update {
+            it.copy(
+                activeTab = AppDestination.KERNEL,
+                systemSectionIndex = sectionIndex.coerceIn(0, 2)
+            )
         }
     }
 
     fun onResumeFromSettings() {
         val ignored = checkBatteryOptimizationIgnored()
-        if (_uiState.value.isSimulationMode) {
-            _uiState.update { it.copy(isIgnoringBatteryOptimizations = ignored) }
-            return
-        }
         val granted = repository.hasUsageAccess()
         _uiState.update {
             it.copy(
@@ -389,13 +272,14 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun recheckRootPrivileges() {
-        if (_uiState.value.isSimulationMode) {
-            _uiState.update { it.copy(statusToastMessage = "Simulated Root active — tap SIM pill to test real device") }
-            return
-        }
         viewModelScope.launch {
             _uiState.update { it.copy(rootInfo = it.rootInfo.copy(state = RootState.CHECKING)) }
             val result = repository.probeRoot()
+            if (result.isGranted) {
+                AppLogger.root("Root", "Root verified: ${result.suVersion}")
+            } else {
+                AppLogger.warn("Root", result.errorHint.ifBlank { "Root access unavailable" })
+            }
             val usageGranted = if (result.isGranted && !repository.hasUsageAccess()) {
                 repository.grantUsageAccessViaRoot()
             } else {
@@ -418,17 +302,13 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun grantUsageAccessViaRoot() {
-        if (_uiState.value.isSimulationMode) {
-            _uiState.update { it.copy(hasUsageAccess = true, statusToastMessage = "Usage Access active in Demo mode") }
-            return
-        }
         viewModelScope.launch {
             val root = if (_uiState.value.rootInfo.isGranted) _uiState.value.rootInfo else repository.probeRoot()
             if (!root.isGranted) {
                 _uiState.update {
                     it.copy(
                         rootInfo = root,
-                        statusToastMessage = "Root required to auto-grant Usage Access — unlock Restricted Settings in App Info first"
+                        statusToastMessage = "Root required to auto-grant — unlock Restricted Settings in App Info first"
                     )
                 }
                 return@launch
@@ -449,20 +329,41 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun resetChargeSession() {
+        viewModelScope.launch {
+            val archived = repository.archiveAndResetChargeSession()
+            AppLogger.info("Session", if (archived) "Saved session to history & reset" else "Reset active charge/discharge session")
+            _uiState.update {
+                it.copy(
+                    statusToastMessage = if (archived) {
+                        "Session saved to History & reset"
+                    } else {
+                        "Charge/discharge session reset"
+                    }
+                )
+            }
+        }
+    }
+
     fun toggleSamplingPaused() {
-        _uiState.update { it.copy(isSamplingPaused = !it.isSamplingPaused) }
+        val next = !_uiState.value.isSamplingPaused
+        AppLogger.info("Sampling", if (next) "Live sampling paused" else "Live sampling resumed")
+        _uiState.update { it.copy(isSamplingPaused = next) }
     }
 
     fun setThemeMode(mode: AppThemeMode) {
         viewModelScope.launch { repository.preferences.setThemeMode(mode) }
+        AppLogger.info("Theme", "Theme mode set to ${mode.label}")
     }
 
     fun setFontType(font: AppFontType) {
         viewModelScope.launch { repository.preferences.setFontType(font) }
+        AppLogger.info("Theme", "Font type set to ${font.label}")
     }
 
     fun setAccentPreset(preset: AppAccentPreset) {
         viewModelScope.launch { repository.preferences.setAccentPreset(preset) }
+        AppLogger.info("Theme", "Accent color set to ${preset.label}")
     }
 
     fun setKeepAliveBackground(enabled: Boolean) {
@@ -470,26 +371,23 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.preferences.setKeepAliveBackground(enabled)
         }
+        val notifStillEnabled = _uiState.value.settings.nativeNotificationEnabled
         if (enabled) {
             if (!_uiState.value.isBgServiceRunning) {
                 BatteryMonitorService.start(ctx)
             }
+            AppLogger.info("Background", "Background protection enabled")
             _uiState.update { it.copy(statusToastMessage = "Background protection active") }
         } else {
-            if (_uiState.value.isBgServiceRunning) {
+            if (!notifStillEnabled && _uiState.value.isBgServiceRunning) {
                 BatteryMonitorService.stop(ctx)
             }
-            _uiState.update { it.copy(statusToastMessage = "Background keep-alive stopped") }
+            AppLogger.info("Background", "Background protection disabled")
+            _uiState.update { it.copy(statusToastMessage = "Background keep-alive turned off") }
         }
     }
 
     fun whitelistBatteryOptimizationViaRoot() {
-        if (_uiState.value.isSimulationMode) {
-            _uiState.update {
-                it.copy(statusToastMessage = "Switch to Live Device to apply root Doze whitelist")
-            }
-            return
-        }
         viewModelScope.launch {
             if (!_uiState.value.rootInfo.isGranted) {
                 _uiState.update { it.copy(statusToastMessage = "Root required for automatic whitelist") }
@@ -518,9 +416,15 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         }
         if (enabled) {
             BatteryMonitorService.postNativeStatusNotification(ctx, _uiState.value.liveSnapshot, updated)
-            _uiState.update { it.copy(statusToastMessage = "Native status notification enabled") }
+            AppLogger.info("Notification", "Pinned status-bar notification enabled")
+            _uiState.update { it.copy(statusToastMessage = "Pinned status-bar notification enabled") }
         } else {
-            BatteryMonitorService.cancelNativeStatusNotification(ctx)
+            if (!_uiState.value.settings.keepAliveBackground) {
+                BatteryMonitorService.stop(ctx)
+            } else {
+                BatteryMonitorService.cancelNativeStatusNotification(ctx)
+            }
+            AppLogger.info("Notification", "Pinned status-bar notification disabled")
             _uiState.update { it.copy(statusToastMessage = "Native status notification hidden") }
         }
     }
@@ -555,12 +459,14 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setSamplingInterval(intervalMs: Long) {
         viewModelScope.launch { repository.preferences.setSamplingInterval(intervalMs) }
+        AppLogger.info("Sampling", "Interval set to ${intervalMs / 1000}s")
     }
 
     fun setPreferRootProbes(enabled: Boolean) {
         viewModelScope.launch {
             repository.preferences.setPreferRootProbes(enabled)
-            if (!_uiState.value.isSimulationMode) refreshKernelNow()
+            AppLogger.info("Root", "Prefer root hardware probes = $enabled")
+            refreshKernelNow()
         }
     }
 
@@ -593,11 +499,8 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun clearAlerts() {
-        if (_uiState.value.isSimulationMode) {
-            _simAlerts.value = emptyList()
-        } else {
-            AlertMonitor.clearAlerts()
-        }
+        AlertMonitor.clearAlerts()
+        AppLogger.info("Alert", "Alert log cleared")
         _uiState.update { it.copy(statusToastMessage = "Alert log cleared") }
     }
 
@@ -611,22 +514,14 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteSession(id: Long) {
-        if (_uiState.value.isSimulationMode) {
-            _simSessions.update { it.filterNot { s -> s.id == id } }
-        } else {
-            viewModelScope.launch { repository.deleteSession(id) }
-        }
+        viewModelScope.launch { repository.deleteSession(id) }
     }
 
     fun clearSessionHistory() {
-        if (_uiState.value.isSimulationMode) {
-            _simSessions.value = emptyList()
-            _uiState.update { it.copy(statusToastMessage = "Simulated session history cleared") }
-        } else {
-            viewModelScope.launch {
-                repository.clearSessionHistory()
-                _uiState.update { it.copy(statusToastMessage = "Session history cleared") }
-            }
+        viewModelScope.launch {
+            repository.clearSessionHistory()
+            AppLogger.info("Session", "Session history cleared")
+            _uiState.update { it.copy(statusToastMessage = "Session history cleared") }
         }
     }
 
@@ -647,10 +542,6 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun refreshAppUsageNow() {
-        if (_uiState.value.isSimulationMode) {
-            _uiState.update { it.copy(appUsageList = TelemetrySimulator.buildAppUsageList()) }
-            return
-        }
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingApps = true) }
             refreshAppUsageSilent()
@@ -681,14 +572,12 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                     inspectedApp = updatedInspected
                 )
             }
+        }.onFailure { err ->
+            AppLogger.error("AppUsage", "Usage collection error: ${err.message}")
         }
     }
 
     fun refreshKernelNow() {
-        if (_uiState.value.isSimulationMode) {
-            _uiState.update { it.copy(kernelSnapshot = TelemetrySimulator.buildKernelSnapshot(simTick)) }
-            return
-        }
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingKernel = true) }
             refreshKernelSilent()
@@ -702,14 +591,12 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         runCatching {
             val kernel = repository.sampleKernel(useRoot = useRoot)
             _uiState.update { it.copy(kernelSnapshot = kernel) }
+        }.onFailure { err ->
+            AppLogger.error("Kernel", "Kernel probe error: ${err.message}")
         }
     }
 
     fun resetRootBatteryStats() {
-        if (_uiState.value.isSimulationMode) {
-            _uiState.update { it.copy(statusToastMessage = "Simulated batterystats reset") }
-            return
-        }
         viewModelScope.launch {
             if (!_uiState.value.rootInfo.isGranted) {
                 _uiState.update { it.copy(statusToastMessage = "Root required to reset batterystats") }
@@ -726,15 +613,16 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun clearTelemetryLog() {
-        if (_uiState.value.isSimulationMode) {
-            _simSamples.value = TelemetrySimulator.buildInitialSamples()
-            _uiState.update { it.copy(statusToastMessage = "Simulation waveform reset to 10% drain") }
-        } else {
-            viewModelScope.launch {
-                repository.clearHistory()
-                _uiState.update { it.copy(statusToastMessage = "Telemetry history cleared") }
-            }
+        viewModelScope.launch {
+            repository.clearHistory()
+            AppLogger.info("Telemetry", "Telemetry waveform history cleared")
+            _uiState.update { it.copy(statusToastMessage = "Telemetry history cleared") }
         }
+    }
+
+    fun clearAppLogs() {
+        AppLogger.clear()
+        _uiState.update { it.copy(statusToastMessage = "App log cleared") }
     }
 
     fun toggleBackgroundMonitorService() {

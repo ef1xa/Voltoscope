@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -52,7 +51,6 @@ import com.example.telemetry.SessionFilterMode
 import com.example.telemetry.TelemetryTimeframe
 import com.example.ui.TelemetryUiState
 import com.example.ui.components.BatteryLevelTimelineChart
-import com.example.ui.components.CpuCoreBarsChart
 import com.example.ui.components.DualAxisVoltageThermalChart
 import com.example.ui.components.FormatUtils
 import com.example.ui.components.MetricTile
@@ -71,16 +69,20 @@ fun ChartsLabScreen(
     uiState: TelemetryUiState,
     historySamples: List<BatterySampleEntity>,
     sessionHistory: List<BatterySessionEntity>,
+    onSelectAnalyticsSection: (Int) -> Unit,
     onSelectTimeframe: (TelemetryTimeframe) -> Unit,
     onSelectSessionFilter: (SessionFilterMode) -> Unit,
     onDeleteSession: (Long) -> Unit,
     onClearSessionHistory: () -> Unit,
     onClearHistory: () -> Unit,
+    onRefreshKernel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
-    var selectedSection by remember { mutableIntStateOf(0) }
+    val selectedSection = uiState.analyticsSectionIndex
     var showWatts by remember { mutableStateOf(true) }
+    var diagSubTab by remember { mutableIntStateOf(0) }
+    var selectedSysfsCategory by remember { mutableStateOf("All") }
 
     val peakDrainMa = remember(historySamples) {
         historySamples.minOfOrNull { it.currentMa } ?: 0.0
@@ -111,168 +113,144 @@ fun ChartsLabScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Clean Top Switcher: Live Graphs vs Session History
-        item(key = "charts_segment_switcher") {
+        // Unified Analytics switcher: Graphs | Sessions | Diagnostics
+        item(key = "analytics_segment_switcher") {
             SegmentedPillBar(
-                options = listOf("Live Graphs", "Sessions (${sessionHistory.size})"),
+                options = listOf("Graphs", "Sessions (${sessionHistory.size})", "Diagnostics"),
                 selectedIndex = selectedSection,
-                onSelect = { selectedSection = it },
-                testTagPrefix = "charts_segment"
+                onSelect = onSelectAnalyticsSection,
+                testTagPrefix = "analytics_segment"
             )
         }
 
-        if (selectedSection == 0) {
-            // Timeframe selector strip
-            item(key = "timeframe_bar") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TelemetryTimeframe.entries.forEach { tf ->
-                            FilterChip(
-                                selected = uiState.selectedTimeframe == tf,
-                                onClick = { onSelectTimeframe(tf) },
-                                label = { Text(tf.label, style = MaterialTheme.typography.labelMedium) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = sem.cyan.copy(alpha = 0.18f),
-                                    selectedLabelColor = sem.cyan
-                                ),
-                                modifier = Modifier.testTag("timeframe_${tf.label.lowercase()}")
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = onClearHistory,
-                        modifier = Modifier.testTag("clear_history_button")
+        when (selectedSection) {
+            0 -> {
+                // Timeframe selector strip
+                item(key = "timeframe_bar") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteSweep,
-                            contentDescription = stringResource(R.string.action_clear_history),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            // Window statistics strip
-            item(key = "window_stats") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    MetricTile(
-                        label = "Average Draw",
-                        value = String.format(Locale.US, "%.2f A", avgAbsMa / 1000.0),
-                        subValue = "Peak ${FormatUtils.formatSignedMa(if (abs(peakDrainMa) > abs(peakChargeMa)) peakDrainMa else peakChargeMa)}",
-                        icon = Icons.Filled.ElectricBolt,
-                        accentColor = sem.cyan,
-                        modifier = Modifier.weight(1f)
-                    )
-                    MetricTile(
-                        label = "Peak Temp",
-                        value = FormatUtils.formatTemp(maxTempC),
-                        subValue = "Voltage ${if (voltageDeltaMv >= 0) "+" else ""}$voltageDeltaMv mV",
-                        icon = Icons.Filled.Thermostat,
-                        accentColor = sem.amber,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            // Chart 1: Power & Current
-            item(key = "chart_current_power") {
-                TelemetryCard {
-                    SectionHeader(
-                        title = "Power & Current",
-                        subtitle = "${historySamples.size} readings (${uiState.selectedTimeframe.label})",
-                        icon = Icons.Filled.ElectricBolt,
-                        accentColor = sem.cyan,
-                        trailing = {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = sem.cyan.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, sem.cyan.copy(alpha = 0.5f)),
-                                modifier = Modifier
-                                    .testTag("charts_toggle_watts")
-                                    .clickable { showWatts = !showWatts }
-                            ) {
-                                Text(
-                                    text = if (showWatts) "Watts (W)" else "Current (mA)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = sem.cyan,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TelemetryTimeframe.entries.forEach { tf ->
+                                FilterChip(
+                                    selected = uiState.selectedTimeframe == tf,
+                                    onClick = { onSelectTimeframe(tf) },
+                                    label = { Text(tf.label, style = MaterialTheme.typography.labelMedium) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = sem.cyan.copy(alpha = 0.18f),
+                                        selectedLabelColor = sem.cyan
+                                    ),
+                                    modifier = Modifier.testTag("timeframe_${tf.label.lowercase()}")
                                 )
                             }
                         }
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    OscilloscopeCurrentChart(
-                        samples = historySamples,
-                        showPowerWatts = showWatts
-                    )
-                }
-            }
 
-            // Chart 2: Voltage & Temperature
-            item(key = "chart_voltage_thermal") {
-                TelemetryCard {
-                    SectionHeader(
-                        title = "Voltage & Temperature",
-                        subtitle = "Sky: Voltage (mV) • Amber: Battery temp (°C)",
-                        icon = Icons.Filled.Thermostat,
-                        accentColor = sem.amber
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    DualAxisVoltageThermalChart(samples = historySamples)
+                        IconButton(
+                            onClick = onClearHistory,
+                            modifier = Modifier.testTag("clear_history_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = stringResource(R.string.action_clear_history),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
-            }
 
-            // Chart 3: Battery Level Timeline
-            item(key = "chart_level_timeline") {
-                TelemetryCard {
-                    SectionHeader(
-                        title = "Battery Level History",
-                        subtitle = "Level curve with charging, screen on, and sleep markers",
-                        icon = Icons.Filled.BatteryStd,
-                        accentColor = sem.emerald
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    BatteryLevelTimelineChart(samples = historySamples)
-                }
-            }
-
-            // Chart 4: CPU Core Scaling
-            item(key = "chart_cpu_cores") {
-                val cores = uiState.kernelSnapshot.cpuCores
-                TelemetryCard {
-                    SectionHeader(
-                        title = "CPU Core Activity",
-                        subtitle = if (cores.isNotEmpty()) {
-                            "Average ${uiState.kernelSnapshot.avgCpuMhz} MHz • ${cores.first().governor}"
-                        } else {
-                            "Waiting for CPU frequency data"
-                        },
-                        icon = Icons.Filled.Memory,
-                        accentColor = sem.violet
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    if (cores.isNotEmpty()) {
-                        CpuCoreBarsChart(cores = cores)
-                    } else {
-                        Text(
-                            text = "CPU scaling frequencies require root access on this device.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                // Window statistics strip
+                item(key = "window_stats") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        MetricTile(
+                            label = "Average Draw",
+                            value = String.format(Locale.US, "%.2f A", avgAbsMa / 1000.0),
+                            subValue = "Peak ${FormatUtils.formatSignedMa(if (abs(peakDrainMa) > abs(peakChargeMa)) peakDrainMa else peakChargeMa)}",
+                            icon = Icons.Filled.ElectricBolt,
+                            accentColor = sem.cyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                        MetricTile(
+                            label = "Peak Temp",
+                            value = FormatUtils.formatTemp(maxTempC),
+                            subValue = "Voltage ${if (voltageDeltaMv >= 0) "+" else ""}$voltageDeltaMv mV",
+                            icon = Icons.Filled.Thermostat,
+                            accentColor = sem.amber,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
+
+                // Chart 1: Power & Current
+                item(key = "chart_current_power") {
+                    TelemetryCard {
+                        SectionHeader(
+                            title = "Power & Current",
+                            subtitle = "${historySamples.size} readings (${uiState.selectedTimeframe.label})",
+                            icon = Icons.Filled.ElectricBolt,
+                            accentColor = sem.cyan,
+                            trailing = {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = sem.cyan.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, sem.cyan.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .testTag("charts_toggle_watts")
+                                        .clickable { showWatts = !showWatts }
+                                ) {
+                                    Text(
+                                        text = if (showWatts) "Watts (W)" else "Current (mA)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = sem.cyan,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        OscilloscopeCurrentChart(
+                            samples = historySamples,
+                            showPowerWatts = showWatts
+                        )
+                    }
+                }
+
+                // Chart 2: Voltage & Temperature
+                item(key = "chart_voltage_thermal") {
+                    TelemetryCard {
+                        SectionHeader(
+                            title = "Voltage & Temperature",
+                            subtitle = "Sky: Voltage (mV) • Amber: Battery temp (°C)",
+                            icon = Icons.Filled.Thermostat,
+                            accentColor = sem.amber
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        DualAxisVoltageThermalChart(samples = historySamples)
+                    }
+                }
+
+                // Chart 3: Battery Level Timeline
+                item(key = "chart_level_timeline") {
+                    TelemetryCard {
+                        SectionHeader(
+                            title = "Battery Level History",
+                            subtitle = "Level curve with charging, screen on, and sleep markers",
+                            icon = Icons.Filled.BatteryStd,
+                            accentColor = sem.emerald
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        BatteryLevelTimelineChart(samples = historySamples)
+                    }
+                }
             }
-        } else {
-            // Session History Sub-Tab
-            item(key = "session_history_header") {
+
+            1 -> {
+                // Session History Sub-Tab
+                item(key = "session_history_header") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -333,7 +311,7 @@ fun ChartsLabScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Sessions are saved automatically when you plug or unplug your charger, or tap Save session on the Battery tab.",
+                                text = "Sessions are saved automatically when you plug or unplug your charger, or tap Save session on the Overview tab.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -347,6 +325,19 @@ fun ChartsLabScreen(
                         onDelete = { onDeleteSession(session.id) }
                     )
                 }
+            }
+            }
+
+            else -> {
+                diagnosticsSections(
+                    uiState = uiState,
+                    sem = sem,
+                    selectedSubTab = diagSubTab,
+                    onSelectSubTab = { diagSubTab = it },
+                    selectedSysfsCategory = selectedSysfsCategory,
+                    onSelectSysfsCategory = { selectedSysfsCategory = it },
+                    onRefreshKernel = onRefreshKernel
+                )
             }
         }
     }

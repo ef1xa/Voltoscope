@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import com.example.telemetry.ActiveWakelockInfo
 import com.example.telemetry.AlertMonitor
+import com.example.telemetry.AppLogger
 import com.example.telemetry.AppUsageCollector
 import com.example.telemetry.AppUsageTelemetry
 import com.example.telemetry.BatterySnapshot
@@ -101,11 +102,19 @@ class TelemetryRepository(context: Context) {
 
     suspend fun sampleKernel(useRoot: Boolean): KernelSnapshot = kernelProbe.sampleKernel(useRoot)
 
-    suspend fun resetBatteryStatsRoot(): Boolean = kernelProbe.resetBatteryStatsRoot()
+    suspend fun resetBatteryStatsRoot(): Boolean {
+        val ok = kernelProbe.resetBatteryStatsRoot()
+        if (ok) AppLogger.root("BatteryStats", "dumpsys batterystats --reset succeeded")
+        else AppLogger.warn("BatteryStats", "dumpsys batterystats --reset failed")
+        return ok
+    }
 
     suspend fun whitelistBatteryOptimizationRoot(): Boolean {
         val pkg = appContext.packageName
-        return rootShell.execSu("dumpsys deviceidle whitelist +$pkg").isSuccess
+        val res = rootShell.execSu("dumpsys deviceidle whitelist +$pkg")
+        if (res.isSuccess) AppLogger.root("Doze", "Whitelisted $pkg in deviceidle")
+        else AppLogger.warn("Doze", "Root whitelist failed (code=${res.exitCode}): ${res.stderr.trim()}")
+        return res.isSuccess
     }
 
     suspend fun grantUsageAccessViaRoot(): Boolean {
@@ -117,8 +126,14 @@ class TelemetryRepository(context: Context) {
             pm grant $pkg android.permission.PACKAGE_USAGE_STATS 2>/dev/null || true
             true
         """.trimIndent()
-        rootShell.execSu(script, timeoutMs = 4000L)
-        return hasUsageAccess()
+        val res = rootShell.execSu(script, timeoutMs = 4000L)
+        val granted = hasUsageAccess()
+        if (granted) {
+            AppLogger.root("UsageAccess", "Granted GET_USAGE_STATS & unlocked Restricted Settings via root")
+        } else {
+            AppLogger.warn("UsageAccess", "Root appops completed (code=${res.exitCode}) but Usage Access still denied")
+        }
+        return granted
     }
 
     suspend fun collectAppUsage(

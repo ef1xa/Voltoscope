@@ -41,6 +41,12 @@ class KernelProbe(
         } else 0
         val activeKernelCount = wakeupSources.count { it.isActive }
 
+        AppLogger.telemetry(
+            "Kernel",
+            "Sampled (root=$useRoot): ${sysfsNodes.size} sysfs, ${thermalZones.size} thermal, " +
+                "${cpuCores.size} CPU cores, ${activeUserspaceWakelocks.size} active locks, ${alarmWakeups.size} alarm apps"
+        )
+
         KernelSnapshot(
             sysfsNodes = sysfsNodes,
             wakeupSources = wakeupSources,

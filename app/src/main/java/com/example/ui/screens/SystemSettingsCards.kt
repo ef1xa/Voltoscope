@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -465,12 +466,12 @@ fun NativeNotificationCard(
     ) {
         SectionHeader(
             title = "Android Native Notification",
-            subtitle = "Live basic battery info in Android's status shade",
+            subtitle = "Always stays pinned in status bar even after clearing notifications",
             icon = Icons.Filled.NotificationsActive,
             accentColor = if (enabled) sem.emerald else sem.pillAccent,
             trailing = {
                 StatusPillBadge(
-                    label = if (enabled) "Active" else "Off",
+                    label = if (enabled) "Pinned" else "Off",
                     color = if (enabled) sem.emerald else sem.mutedText,
                     pulsing = enabled
                 )
@@ -486,13 +487,13 @@ fun NativeNotificationCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Show live battery notification",
+                    text = "Pinned status-bar battery notification",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Updates Android's native notification shade with live level, wattage, temperature, and ETA",
+                    text = "Displays a color-coded SoC battery badge on the left and automatically re-pins if cleared",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -647,3 +648,88 @@ fun NativeNotificationCard(
         }
     }
 }
+
+@Composable
+fun SamplingAndAlertsCard(
+    samplingIntervalMs: Long,
+    alertsEnabled: Boolean,
+    onSelectSamplingInterval: (Long) -> Unit,
+    onOpenAlerts: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val sem = LocalTelemetryColors.current
+    val intervals = listOf(1000L to "1s", 2000L to "2s", 5000L to "5s")
+
+    TelemetryCard(modifier = modifier) {
+        SectionHeader(
+            title = "Sampling & Alerts",
+            subtitle = "Adjust live telemetry cadence and battery alert thresholds",
+            icon = Icons.Filled.Speed,
+            accentColor = sem.cyan
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Text(
+            text = "Sampling interval",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            intervals.forEach { (ms, label) ->
+                FilterChip(
+                    selected = samplingIntervalMs == ms,
+                    onClick = { onSelectSamplingInterval(ms) },
+                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = sem.cyan.copy(alpha = 0.18f),
+                        selectedLabelColor = sem.cyan
+                    ),
+                    modifier = Modifier.testTag("system_sampling_$label")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
+        Spacer(modifier = Modifier.height(14.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Battery alerts",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Thermal limit, high drain spike, and charge target notifications",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            OutlinedButton(
+                onClick = onOpenAlerts,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, sem.pillAccent.copy(alpha = 0.6f)),
+                modifier = Modifier.testTag("system_manage_alerts_button")
+            ) {
+                Text(
+                    text = if (alertsEnabled) "Configure" else "Set up",
+                    color = sem.pillAccent
+                )
+            }
+        }
+    }
+}
+

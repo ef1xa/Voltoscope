@@ -1,6 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
@@ -15,12 +18,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -56,7 +55,6 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -66,6 +64,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +80,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.telemetry.AppLogger
 import com.example.ui.AppDestination
 import com.example.ui.TelemetryViewModel
 import com.example.ui.screens.AlertsConfigScreen
@@ -91,6 +91,7 @@ import com.example.ui.screens.LiveDashboardScreen
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.VoltScopeTheme
 import com.example.ui.theme.isThemeDark
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -160,7 +161,9 @@ private fun VoltScopeAppContent(
     val chartSamples by viewModel.chartHistorySamples.collectAsStateWithLifecycle()
     val sessionHistory by viewModel.sessionHistory.collectAsStateWithLifecycle()
     val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
+    val appLogs by viewModel.appLogs.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
 
     var hasNotifPermission by remember {
         mutableStateOf(
@@ -300,6 +303,27 @@ private fun VoltScopeAppContent(
         }
     }
 
+    val copyAppLogs = {
+        val logText = AppLogger.exportText()
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("VoltScope Logs", logText))
+        uiScope.launch { snackbarHostState.showSnackbar("App logs copied to clipboard") }
+        Unit
+    }
+
+    val shareAppLogs = {
+        val logText = AppLogger.exportText()
+        runCatching {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "VoltScope Diagnostic Logs")
+                putExtra(Intent.EXTRA_TEXT, logText)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, "Share VoltScope Logs"))
+        }
+        Unit
+    }
+
     BackHandler(enabled = uiState.activeTab != AppDestination.LIVE && uiState.inspectedApp == null && !uiState.showAlertsPanel) {
         viewModel.selectTab(AppDestination.LIVE)
     }
@@ -318,8 +342,8 @@ private fun VoltScopeAppContent(
         uiState.inspectedApp != null -> uiState.inspectedApp?.appName ?: "App Details"
         uiState.activeTab == AppDestination.LIVE -> stringResource(R.string.app_name)
         uiState.activeTab == AppDestination.APPS -> "App Usage"
-        uiState.activeTab == AppDestination.CHARTS -> "Charts & History"
-        else -> "System & Root"
+        uiState.activeTab == AppDestination.CHARTS -> "Analytics"
+        else -> "System"
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -333,44 +357,13 @@ private fun VoltScopeAppContent(
             topBar = {
                 TopAppBar(
                     title = {
-                        Column(verticalArrangement = Arrangement.Center) {
-                            Text(
-                                text = topBarTitle,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            if (uiState.isSimulationMode) {
-                                Text(
-                                    text = "Demo preview • 10% simulated drain",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = sem.amber
-                                )
-                            }
-                        }
+                        Text(
+                            text = topBarTitle,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     },
                     actions = {
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (uiState.isSimulationMode) sem.amber.copy(alpha = 0.16f)
-                            else sem.surfaceElevated,
-                            border = BorderStroke(
-                                1.dp,
-                                if (uiState.isSimulationMode) sem.amber.copy(alpha = 0.6f) else sem.border
-                            ),
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .testTag("simulation_mode_toggle")
-                                .clickable { viewModel.toggleSimulationMode() }
-                        ) {
-                            Text(
-                                text = if (uiState.isSimulationMode) "Demo 10%" else "Live Device",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (uiState.isSimulationMode) sem.amber else sem.cyan,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                            )
-                        }
-
                         IconButton(
                             onClick = { viewModel.setShowAlertsPanel(!uiState.showAlertsPanel) },
                             modifier = Modifier.testTag("top_bar_alerts_button")
@@ -517,8 +510,8 @@ private fun VoltScopeAppContent(
                                     onResetChargeSession = viewModel::resetChargeSession,
                                     onOpenAlerts = { viewModel.setShowAlertsPanel(true) },
                                     onOpenAppsTab = { viewModel.selectTab(AppDestination.APPS) },
-                                    onOpenChartsTab = { viewModel.selectTab(AppDestination.CHARTS) },
-                                    onOpenKernelTab = { viewModel.selectTab(AppDestination.KERNEL) },
+                                    onOpenChartsTab = { viewModel.openAnalyticsSection(0) },
+                                    onOpenKernelTab = { viewModel.openAnalyticsSection(2) },
                                     onSelectApp = viewModel::inspectApp
                                 )
                                 AppDestination.APPS -> AppConsumptionScreen(
@@ -538,19 +531,24 @@ private fun VoltScopeAppContent(
                                     uiState = uiState,
                                     historySamples = chartSamples,
                                     sessionHistory = sessionHistory,
+                                    onSelectAnalyticsSection = viewModel::selectAnalyticsSection,
                                     onSelectTimeframe = viewModel::selectTimeframe,
                                     onSelectSessionFilter = viewModel::setSessionFilterMode,
                                     onDeleteSession = viewModel::deleteSession,
                                     onClearSessionHistory = viewModel::clearSessionHistory,
-                                    onClearHistory = viewModel::clearTelemetryLog
+                                    onClearHistory = viewModel::clearTelemetryLog,
+                                    onRefreshKernel = viewModel::refreshKernelNow
                                 )
                                 AppDestination.KERNEL -> KernelRootScreen(
                                     uiState = uiState,
+                                    appLogs = appLogs,
                                     hasNotificationPermission = hasNotifPermission,
+                                    onSelectSystemSection = viewModel::selectSystemSection,
                                     onProbeRoot = viewModel::recheckRootPrivileges,
-                                    onRefreshKernel = viewModel::refreshKernelNow,
                                     onTogglePreferRoot = viewModel::setPreferRootProbes,
                                     onResetBatteryStats = viewModel::resetRootBatteryStats,
+                                    onSelectSamplingInterval = viewModel::setSamplingInterval,
+                                    onOpenAlerts = { viewModel.setShowAlertsPanel(true) },
                                     onSelectThemeMode = viewModel::setThemeMode,
                                     onSelectFontType = viewModel::setFontType,
                                     onSelectAccentPreset = viewModel::setAccentPreset,
@@ -561,7 +559,10 @@ private fun VoltScopeAppContent(
                                     onRequestNotificationPermission = requestAlertNotifPermission,
                                     onToggleNotifElectrical = viewModel::setNotifShowElectrical,
                                     onToggleNotifTempVoltage = viewModel::setNotifShowTempVoltage,
-                                    onToggleNotifEta = viewModel::setNotifShowEta
+                                    onToggleNotifEta = viewModel::setNotifShowEta,
+                                    onCopyAppLogs = copyAppLogs,
+                                    onShareAppLogs = shareAppLogs,
+                                    onClearAppLogs = viewModel::clearAppLogs
                                 )
                             }
                         }

@@ -9,10 +9,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
-import com.example.R
 import com.example.data.TelemetrySettings
+import com.example.service.BatteryMonitorService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +47,7 @@ object AlertMonitor {
         if (snapshot.temperatureC >= settings.thermalThresholdC) {
             triggerIfCooledDown(
                 context = context,
+                snapshot = snapshot,
                 type = AlertType.THERMAL,
                 now = now,
                 notificationId = 5101,
@@ -66,6 +69,7 @@ object AlertMonitor {
         if (!snapshot.isCharging && dischargeMa >= settings.highDrainThresholdMa) {
             triggerIfCooledDown(
                 context = context,
+                snapshot = snapshot,
                 type = AlertType.HIGH_DRAIN,
                 now = now,
                 notificationId = 5102,
@@ -85,6 +89,7 @@ object AlertMonitor {
         if (settings.chargeTargetEnabled && snapshot.isCharging && snapshot.levelPercent >= settings.chargeTargetPercent) {
             triggerIfCooledDown(
                 context = context,
+                snapshot = snapshot,
                 type = AlertType.CHARGE_TARGET,
                 now = now,
                 notificationId = 5103,
@@ -102,6 +107,7 @@ object AlertMonitor {
 
     private fun triggerIfCooledDown(
         context: Context,
+        snapshot: BatterySnapshot,
         type: AlertType,
         now: Long,
         notificationId: Int,
@@ -122,11 +128,13 @@ object AlertMonitor {
             isCritical = isCritical
         )
         _alertHistory.update { list -> (listOf(event) + list).take(30) }
-        postNotification(context, notificationId, title, message)
+        AppLogger.warn("Alert", "$title — $message")
+        postNotification(context, snapshot, notificationId, title, message)
     }
 
     private fun postNotification(
         context: Context,
+        snapshot: BatterySnapshot,
         notificationId: Int,
         title: String,
         message: String
@@ -161,11 +169,21 @@ object AlertMonitor {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val socColor = BatteryMonitorService.socColorForLevel(snapshot.levelPercent)
+        val socBadge = BatteryMonitorService.createLargeSocBitmap(snapshot.levelPercent, snapshot.isCharging)
+        val sender = Person.Builder()
+            .setName(title)
+            .setIcon(IconCompat.createWithBitmap(socBadge))
+            .build()
+        val style = NotificationCompat.MessagingStyle(sender)
+            .addMessage(message, System.currentTimeMillis(), sender)
+
         val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(BatteryMonitorService.createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
+            .setColor(socColor)
             .setContentTitle(title)
             .setContentText(message)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setStyle(style)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pending)

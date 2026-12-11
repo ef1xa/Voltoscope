@@ -1,8 +1,8 @@
 <resources>
     <string name="app_name">VoltScope</string>
-    <string name="nav_live">Battery</string>
+    <string name="nav_live">Overview</string>
     <string name="nav_apps">Apps</string>
-    <string name="nav_charts">History</string>
+    <string name="nav_charts">Analytics</string>
     <string name="nav_kernel">System</string>
 
     <string name="status_root_granted">Root Active</string>
