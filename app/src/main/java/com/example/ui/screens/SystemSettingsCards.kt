@@ -188,7 +188,7 @@ fun NativeNotificationCard(
     val sem = LocalTelemetryColors.current
     val enabled = settings.nativeNotificationEnabled
     val display = com.example.service.BatteryMonitorService.formatMetricsDisplay(liveSnapshot, settings)
-    val refreshIntervals = listOf(5_000L to "5s", 10_000L to "10s", 15_000L to "15s", 30_000L to "30s")
+    val refreshIntervals = listOf(1_000L to "1s", 2_000L to "2s", 5_000L to "5s", 10_000L to "10s", 30_000L to "30s")
 
     TelemetryCard(
         accentGlow = if (enabled) sem.pillAccent else null,

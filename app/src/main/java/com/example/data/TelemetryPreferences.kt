@@ -101,7 +101,7 @@ data class TelemetrySettings(
     val keepAliveBackground: Boolean = false,
     val nativeNotificationEnabled: Boolean = false,
     val lockscreenNotificationEnabled: Boolean = true,
-    val notificationUpdateIntervalMs: Long = 10_000L,
+    val notificationUpdateIntervalMs: Long = 1_000L,
     val notifShowElectrical: Boolean = true,
     val notifShowTempVoltage: Boolean = true,
     val notifShowEta: Boolean = true,
@@ -158,7 +158,7 @@ class TelemetryPreferences(private val context: Context) {
             keepAliveBackground = prefs[Keys.KEEP_ALIVE_BG] ?: false,
             nativeNotificationEnabled = prefs[Keys.NATIVE_NOTIF_ENABLED] ?: false,
             lockscreenNotificationEnabled = prefs[Keys.LOCKSCREEN_NOTIF_ENABLED] ?: true,
-            notificationUpdateIntervalMs = prefs[Keys.NOTIF_UPDATE_INTERVAL_MS] ?: 10_000L,
+            notificationUpdateIntervalMs = (prefs[Keys.NOTIF_UPDATE_INTERVAL_MS] ?: 1_000L).coerceIn(1_000L, 60_000L),
             notifShowElectrical = prefs[Keys.NOTIF_SHOW_ELECTRICAL] ?: true,
             notifShowTempVoltage = prefs[Keys.NOTIF_SHOW_TEMP_VOLTAGE] ?: true,
             notifShowEta = prefs[Keys.NOTIF_SHOW_ETA] ?: true,
@@ -222,7 +222,7 @@ class TelemetryPreferences(private val context: Context) {
     }
 
     suspend fun setNotificationUpdateInterval(intervalMs: Long) {
-        context.telemetryDataStore.edit { it[Keys.NOTIF_UPDATE_INTERVAL_MS] = intervalMs.coerceIn(5_000L, 60_000L) }
+        context.telemetryDataStore.edit { it[Keys.NOTIF_UPDATE_INTERVAL_MS] = intervalMs.coerceIn(1_000L, 60_000L) }
     }
 
     suspend fun setNotifShowElectrical(show: Boolean) {

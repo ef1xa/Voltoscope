@@ -65,7 +65,8 @@ class TelemetryRepository(context: Context) {
         useRoot: Boolean,
         settings: TelemetrySettings = TelemetrySettings(),
         kernelSnapshot: KernelSnapshot = KernelSnapshot(),
-        fallbackScreenOnBaselineMs: Long = 0L
+        fallbackScreenOnBaselineMs: Long = 0L,
+        persistSample: Boolean = true
     ): BatterySnapshot {
         val result = batteryProbe.sample(
             useRoot = useRoot,
@@ -85,24 +86,26 @@ class TelemetryRepository(context: Context) {
             )
         }
 
-        val entity = BatterySampleEntity(
-            timestampMs = snapshot.timestampMs,
-            currentMa = snapshot.currentMa,
-            powerWatts = snapshot.powerWatts,
-            voltageMv = snapshot.voltageMv,
-            temperatureC = snapshot.temperatureC,
-            levelPercent = snapshot.levelPercent,
-            isCharging = snapshot.isCharging,
-            isScreenOn = snapshot.isScreenOn,
-            deepSleepPercent = snapshot.deepSleepPercent,
-            avgCpuMhz = kernelSnapshot.avgCpuMhz,
-            activeWakelockCount = kernelSnapshot.activeWakelockCount
-        )
-        sampleDao.insertSample(entity)
-        if (snapshot.timestampMs - lastPruneAtMs >= 5L * 60L * 1000L) {
-            lastPruneAtMs = snapshot.timestampMs
-            val cutoff = snapshot.timestampMs - 24L * 60L * 60L * 1000L
-            sampleDao.pruneOlderThan(cutoff)
+        if (persistSample) {
+            val entity = BatterySampleEntity(
+                timestampMs = snapshot.timestampMs,
+                currentMa = snapshot.currentMa,
+                powerWatts = snapshot.powerWatts,
+                voltageMv = snapshot.voltageMv,
+                temperatureC = snapshot.temperatureC,
+                levelPercent = snapshot.levelPercent,
+                isCharging = snapshot.isCharging,
+                isScreenOn = snapshot.isScreenOn,
+                deepSleepPercent = snapshot.deepSleepPercent,
+                avgCpuMhz = kernelSnapshot.avgCpuMhz,
+                activeWakelockCount = kernelSnapshot.activeWakelockCount
+            )
+            sampleDao.insertSample(entity)
+            if (snapshot.timestampMs - lastPruneAtMs >= 5L * 60L * 1000L) {
+                lastPruneAtMs = snapshot.timestampMs
+                val cutoff = snapshot.timestampMs - 24L * 60L * 60L * 1000L
+                sampleDao.pruneOlderThan(cutoff)
+            }
         }
 
         // Evaluate thermal, high-drain, and charge-target alerts

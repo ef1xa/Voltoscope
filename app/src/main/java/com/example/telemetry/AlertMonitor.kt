@@ -8,11 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.TypedValue
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
-import androidx.core.app.Person
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
+import com.example.R
 import com.example.data.TelemetrySettings
 import com.example.service.BatteryMonitorService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -139,7 +140,6 @@ object AlertMonitor {
             notificationId = notificationId,
             title = title,
             message = message,
-            eventTimestampMs = event.timestampMs,
             fontSizeSp = settings.notificationFontSizeSp
         )
     }
@@ -150,7 +150,6 @@ object AlertMonitor {
         notificationId: Int,
         title: String,
         message: String,
-        eventTimestampMs: Long,
         fontSizeSp: Int
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -183,42 +182,30 @@ object AlertMonitor {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val clampedSp = fontSizeSp.coerceIn(10, 20)
-        val styledTitle = BatteryMonitorService.buildStyledNotificationText(
-            context = context,
-            text = title,
-            sizeSp = (clampedSp + 0.5f).coerceAtMost(21f),
-            bold = true
-        )
-        val styledMessage = BatteryMonitorService.buildStyledNotificationText(
-            context = context,
-            text = message,
-            sizeSp = clampedSp.toFloat()
-        )
-
         val socColor = BatteryMonitorService.socColorForLevel(snapshot.levelPercent)
-        val socBadge = BatteryMonitorService.createLargeSocBitmap(snapshot.levelPercent, snapshot.isCharging)
-        val localDeviceUser = Person.Builder()
-            .setKey("voltscope_device_owner")
-            .setName("Device")
-            .build()
-        val alertPerson = Person.Builder()
-            .setKey("voltscope_alert_$notificationId")
-            .setName(styledTitle)
-            .setIcon(IconCompat.createWithBitmap(socBadge))
-            .setImportant(true)
-            .build()
-        val style = NotificationCompat.MessagingStyle(localDeviceUser)
-            .setGroupConversation(false)
-            .setConversationTitle(null)
-            .addMessage(styledMessage, eventTimestampMs, alertPerson)
+        val bodySp = fontSizeSp.coerceIn(10, 20).toFloat()
+        val headerSp = (bodySp + 0.5f).coerceAtMost(21f)
+        val socText = if (snapshot.isCharging) "⚡${snapshot.levelPercent}%" else "${snapshot.levelPercent}%"
+
+        val alertViews = RemoteViews(context.packageName, R.layout.notification_battery_alert).apply {
+            setTextViewText(R.id.alert_soc_pill, socText)
+            setTextColor(R.id.alert_soc_pill, socColor)
+            setTextViewTextSize(R.id.alert_soc_pill, TypedValue.COMPLEX_UNIT_SP, headerSp)
+
+            setTextViewText(R.id.alert_title, title)
+            setTextViewTextSize(R.id.alert_title, TypedValue.COMPLEX_UNIT_SP, headerSp)
+
+            setTextViewText(R.id.alert_message, message)
+            setTextViewTextSize(R.id.alert_message, TypedValue.COMPLEX_UNIT_SP, bodySp)
+        }
 
         val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
             .setSmallIcon(BatteryMonitorService.createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
             .setColor(socColor)
-            .setContentTitle(styledTitle)
-            .setContentText(styledMessage)
-            .setStyle(style)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomContentView(alertViews)
+            .setCustomBigContentView(alertViews)
+            .setCustomHeadsUpContentView(alertViews)
             .setSortKey("0001")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
