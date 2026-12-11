@@ -54,10 +54,11 @@ import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.LocalTelemetryColors
 
 /**
- * Focused System settings tab logically divided into 3 sections:
- *  0 = General (Root Privileges, Background Protection, Pinned Native Notification, Sampling & Alerts)
- *  1 = Appearance (Follow System / Light / Dark theme, Accent Color, Font Type)
- *  2 = Logger (Live diagnostic App Logger with category filters, copy, share, and clear)
+ * Reorganized Settings tab with 4 clean, zero-duplicate sections:
+ *  0 = General (BG Monitor + Sampling, Root Access, Root Charging Control)
+ *  1 = Notifications (Status Bar & Lockscreen Notification + Font Size + Refresh, Battery Alerts)
+ *  2 = Appearance (Themes & Mode, Accent & Card Style, Typography & App Font Size)
+ *  3 = Logger (Live diagnostic App Logger with On/Off switch, filters, copy, share, clear)
  */
 @Composable
 fun KernelRootScreen(
@@ -140,16 +141,31 @@ fun KernelRootScreen(
     ) {
         item(key = "system_segment_bar") {
             SegmentedPillBar(
-                options = listOf("General", "Appearance", "Logger"),
-                selectedIndex = uiState.systemSectionIndex,
+                options = listOf("General", "Notifs", "Theme", "Logger"),
+                selectedIndex = uiState.systemSectionIndex.coerceIn(0, 3),
                 onSelect = onSelectSystemSection,
                 testTagPrefix = "system_segment"
             )
         }
 
-        when (uiState.systemSectionIndex) {
+        when (uiState.systemSectionIndex.coerceIn(0, 3)) {
             0 -> {
-                // 1. Root Access & Privileges
+                // 1. BG Monitor (Service + Sampling + Battery Optimization Whitelist)
+                item(key = "background_protection_card") {
+                    BackgroundProtectionCard(
+                        keepAliveEnabled = uiState.settings.keepAliveBackground,
+                        isServiceRunning = uiState.isBgServiceRunning,
+                        isIgnoringBatteryOptimizations = uiState.isIgnoringBatteryOptimizations,
+                        isRootGranted = root.isGranted,
+                        samplingIntervalMs = uiState.settings.samplingIntervalMs,
+                        onToggleKeepAlive = onToggleKeepAliveBackground,
+                        onSelectSamplingInterval = onSelectSamplingInterval,
+                        onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
+                        onWhitelistViaRoot = onWhitelistBatteryOptViaRoot
+                    )
+                }
+
+                // 2. Root Access & Hardware Probes
                 item(key = "root_control_card") {
                     val accent = when (root.state) {
                         RootState.GRANTED -> sem.emerald
@@ -158,7 +174,7 @@ fun KernelRootScreen(
                     }
                     TelemetryCard(accentGlow = accent) {
                         SectionHeader(
-                            title = "Root Privileges",
+                            title = "Root Access",
                             subtitle = when (root.state) {
                                 RootState.GRANTED -> root.suVersion.ifBlank { "Superuser access active" }
                                 RootState.CHECKING -> "Checking for su binary…"
@@ -169,7 +185,7 @@ fun KernelRootScreen(
                             trailing = {
                                 StatusPillBadge(
                                     label = when (root.state) {
-                                        RootState.GRANTED -> "Active"
+                                        RootState.GRANTED -> "Granted"
                                         RootState.CHECKING -> "Checking"
                                         RootState.UNAVAILABLE -> "Standard"
                                     },
@@ -254,7 +270,7 @@ fun KernelRootScreen(
                     }
                 }
 
-                // 2. Root Charging Limit & Bypass Control
+                // 3. Root Charging Limit & Bypass Control
                 item(key = "root_charging_control_card") {
                     RootChargingControlCard(
                         settings = uiState.settings,
@@ -267,21 +283,10 @@ fun KernelRootScreen(
                         onToggleManualPause = onToggleManualChargePause
                     )
                 }
+            }
 
-                // 3. Background Protection
-                item(key = "background_protection_card") {
-                    BackgroundProtectionCard(
-                        keepAliveEnabled = uiState.settings.keepAliveBackground,
-                        isServiceRunning = uiState.isBgServiceRunning,
-                        isIgnoringBatteryOptimizations = uiState.isIgnoringBatteryOptimizations,
-                        isRootGranted = root.isGranted,
-                        onToggleKeepAlive = onToggleKeepAliveBackground,
-                        onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
-                        onWhitelistViaRoot = onWhitelistBatteryOptViaRoot
-                    )
-                }
-
-                // 3. Pinned Android Native Notification
+            1 -> {
+                // Dedicated Notifications section (all notification & alert controls in one place)
                 item(key = "native_notification_card") {
                     NativeNotificationCard(
                         settings = uiState.settings,
@@ -290,6 +295,7 @@ fun KernelRootScreen(
                         onToggleNativeNotification = onToggleNativeNotification,
                         onToggleLockscreenNotification = onToggleLockscreenNotification,
                         onSelectNotificationUpdateInterval = onSelectNotificationUpdateInterval,
+                        onSelectNotificationFontSizeSp = onSelectNotificationFontSizeSp,
                         onRequestNotificationPermission = onRequestNotificationPermission,
                         onToggleShowElectrical = onToggleNotifElectrical,
                         onToggleShowTempVoltage = onToggleNotifTempVoltage,
@@ -297,19 +303,16 @@ fun KernelRootScreen(
                     )
                 }
 
-                // 4. Sampling Rate & Battery Alerts
-                item(key = "sampling_alerts_card") {
-                    SamplingAndAlertsCard(
-                        samplingIntervalMs = uiState.settings.samplingIntervalMs,
+                item(key = "battery_alerts_card") {
+                    BatteryAlertsSettingsCard(
                         alertsEnabled = uiState.settings.alertsEnabled,
-                        onSelectSamplingInterval = onSelectSamplingInterval,
                         onOpenAlerts = onOpenAlerts
                     )
                 }
             }
 
-            1 -> {
-                // Appearance: 5 Popular Themes, Accent & Card Styling, Typography & App Font Size, Notification Font Size
+            2 -> {
+                // Pure App Appearance section (no duplicate notification cards)
                 item(key = "popular_themes_card") {
                     PopularThemesAndModeCard(
                         settings = uiState.settings,
@@ -331,13 +334,6 @@ fun KernelRootScreen(
                         settings = uiState.settings,
                         onSelectFontType = onSelectFontType,
                         onSelectAppFontScale = onSelectAppFontScale
-                    )
-                }
-                item(key = "notification_font_size_card") {
-                    NotificationFontSizeCard(
-                        settings = uiState.settings,
-                        liveSnapshot = uiState.liveSnapshot,
-                        onSelectNotificationFontSizeSp = onSelectNotificationFontSizeSp
                     )
                 }
             }

@@ -132,7 +132,12 @@ fun AppConsumptionScreen(
                 when (uiState.appFilterMode) {
                     AppFilterMode.ALL -> true
                     AppFilterMode.FOREGROUND -> it.screenOnTimeMs > 0L
-                    AppFilterMode.BACKGROUND -> it.backgroundTimeMs > 0L || it.foregroundServiceTimeMs > 0L || it.totalCpuMs > 0L
+                    AppFilterMode.BACKGROUND -> it.backgroundTimeMs > 0L ||
+                        it.foregroundServiceTimeMs > 0L ||
+                        it.bgCpuMs > 0L ||
+                        it.jobTimeMs > 0L ||
+                        it.syncTimeMs > 0L ||
+                        it.bgNetworkBytes > 0L
                     AppFilterMode.WAKELOCKS -> it.wakelockTimeMs > 0L || it.wakelockCount > 0 || it.hasActiveWakelock
                 }
             }
@@ -140,7 +145,10 @@ fun AppConsumptionScreen(
                 when (uiState.appSortMode) {
                     AppSortMode.POWER -> seq.sortedByDescending { it.estimatedMah }
                     AppSortMode.FOREGROUND -> seq.sortedByDescending { it.screenOnTimeMs }
-                    AppSortMode.BACKGROUND -> seq.sortedByDescending { it.backgroundTimeMs + it.totalCpuMs }
+                    AppSortMode.BACKGROUND -> seq.sortedWith(
+                        compareByDescending<AppUsageTelemetry> { it.backgroundTimeMs + it.bgCpuMs }
+                            .thenByDescending { it.backgroundEstimatedMah }
+                    )
                     AppSortMode.WAKELOCKS -> seq.sortedWith(
                         compareByDescending<AppUsageTelemetry> { it.hasActiveWakelock }
                             .thenByDescending { it.wakelockTimeMs }
@@ -155,6 +163,7 @@ fun AppConsumptionScreen(
     val totalFgMs = remember(filteredApps) { filteredApps.sumOf { it.screenOnTimeMs } }
     val totalBgMs = remember(filteredApps) { filteredApps.sumOf { it.backgroundTimeMs } }
     val totalMah = remember(filteredApps) { filteredApps.sumOf { it.estimatedMah } }
+    val totalBgMah = remember(filteredApps) { filteredApps.sumOf { it.backgroundEstimatedMah } }
     val rootAttributedCount = remember(filteredApps) { filteredApps.count { it.hasRootStats } }
 
     LazyColumn(
@@ -322,7 +331,7 @@ fun AppConsumptionScreen(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "Background",
+                            text = if (totalBgMah >= 1.0) "Background · ${FormatUtils.formatMah(totalBgMah)}" else "Background",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -669,7 +678,14 @@ private fun AppTelemetryRowCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Total ${FormatUtils.formatDuration(app.totalUsageTimeMs)} • Screen off ${FormatUtils.formatDuration(app.screenOffTimeMs)}",
+                    text = buildString {
+                        append("Total ${FormatUtils.formatDuration(app.totalUsageTimeMs)}")
+                        if (app.backgroundEstimatedMah >= 0.5) {
+                            append(" • BG ~${FormatUtils.formatMah(app.backgroundEstimatedMah)}")
+                        } else {
+                            append(" • Screen off ${FormatUtils.formatDuration(app.screenOffTimeMs)}")
+                        }
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -828,7 +844,16 @@ private fun AppDetailInspectorScreen(
                     MetricTile(
                         label = "Background",
                         value = FormatUtils.formatDuration(app.backgroundTimeMs),
-                        subValue = "Services: ${FormatUtils.formatDuration(app.foregroundServiceTimeMs)}",
+                        subValue = buildString {
+                            if (app.backgroundEstimatedMah >= 0.5) {
+                                append("~${FormatUtils.formatMah(app.backgroundEstimatedMah)}")
+                                if (app.foregroundServiceTimeMs > 0L) {
+                                    append(" · FGS ${FormatUtils.formatDuration(app.foregroundServiceTimeMs)}")
+                                }
+                            } else {
+                                append("Services: ${FormatUtils.formatDuration(app.foregroundServiceTimeMs)}")
+                            }
+                        },
                         icon = Icons.Outlined.Memory,
                         accentColor = sem.violet,
                         modifier = Modifier.weight(1f)
@@ -912,8 +937,27 @@ private fun AppDetailInspectorScreen(
                 DetailKeyValueRow("UID", "${app.uid}")
                 DetailKeyValueRow("CPU User Time", FormatUtils.formatDuration(app.cpuUserMs))
                 DetailKeyValueRow("CPU System Time", FormatUtils.formatDuration(app.cpuSystemMs))
+                if (app.bgCpuMs > 0L) {
+                    DetailKeyValueRow("Background CPU", FormatUtils.formatDuration(app.bgCpuMs))
+                }
+                if (app.jobTimeMs > 0L || app.jobCount > 0) {
+                    DetailKeyValueRow(
+                        "Background Jobs",
+                        "${FormatUtils.formatDuration(app.jobTimeMs)} (${app.jobCount}x)"
+                    )
+                }
+                if (app.syncTimeMs > 0L || app.syncCount > 0) {
+                    DetailKeyValueRow(
+                        "Background Syncs",
+                        "${FormatUtils.formatDuration(app.syncTimeMs)} (${app.syncCount}x)"
+                    )
+                }
                 DetailKeyValueRow("Data Received", FormatUtils.formatBytes(app.rxBytes))
                 DetailKeyValueRow("Data Sent", FormatUtils.formatBytes(app.txBytes))
+                if (app.bgNetworkBytes > 0L) {
+                    DetailKeyValueRow("Background Data", FormatUtils.formatBytes(app.bgNetworkBytes))
+                }
+                DetailKeyValueRow("BG Data Source", app.backgroundDataSource)
                 DetailKeyValueRow(
                     "Last Active",
                     if (app.lastTimeUsedMs > 0L) FormatUtils.formatTimeSec(app.lastTimeUsedMs) else "N/A"

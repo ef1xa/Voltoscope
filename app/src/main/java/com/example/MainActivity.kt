@@ -357,7 +357,7 @@ private fun VoltScopeAppContent(
         uiState.activeTab == AppDestination.APPS -> "App Usage"
         uiState.activeTab == AppDestination.HEALTH -> "Battery Health"
         uiState.activeTab == AppDestination.CHARTS -> "Analytics"
-        else -> "System"
+        else -> "Settings"
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {

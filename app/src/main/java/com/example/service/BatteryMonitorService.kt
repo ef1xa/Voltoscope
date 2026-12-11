@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -35,6 +36,7 @@ import com.example.telemetry.AppLogger
 import com.example.telemetry.BatterySnapshot
 import com.example.telemetry.KernelSnapshot
 import com.example.ui.components.FormatUtils
+import com.example.ui.theme.resolveNotificationThemeColors
 import com.example.widget.VoltScopeWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -498,6 +500,10 @@ class BatteryMonitorService : Service() {
                 append(snapshot.isCharging).append('|')
                 append(settings.notificationFontSizeSp).append('|')
                 append(settings.lockscreenNotificationEnabled).append('|')
+                append(settings.themeMode).append('|')
+                append(settings.popularTheme).append('|')
+                append(settings.accentPreset).append('|')
+                append(settings.amoledPureBlack).append('|')
                 append(display.rowNow).append('|')
                 append(display.activeRateText).append('|')
                 append(display.idleRateText).append('|')
@@ -793,20 +799,24 @@ class BatteryMonitorService : Service() {
                 )
             }
 
-            val cardColor = colorizedCardColorForLevel(snapshot.levelPercent)
+            val themeColors = resolveNotificationThemeColors(context, settings)
+            val cardColor = themeColors.cardBackground
             val display = preformatted ?: formatMetricsDisplay(snapshot, settings)
             val bodySp = settings.notificationFontSizeSp.coerceIn(10, 20).toFloat()
             val headerSp = (bodySp + 2f).coerceAtMost(22f)
             val ratesSp = (bodySp - 0.5f).coerceAtLeast(9.5f)
             val bolt = if (snapshot.isCharging) "⚡" else ""
-            val headline = "${snapshot.levelPercent}%$bolt · ${display.rowNow}"
+            val batteryHeaderText = "${snapshot.levelPercent}%$bolt"
+            val headline = display.rowNow
 
             val fullCardViews = RemoteViews(context.packageName, R.layout.notification_battery_expanded).apply {
                 setTextViewText(R.id.notif_row_now, headline)
                 setTextViewTextSize(R.id.notif_row_now, TypedValue.COMPLEX_UNIT_SP, headerSp)
+                setTextColor(R.id.notif_row_now, themeColors.primaryText)
 
                 setTextViewText(R.id.notif_row_rates, display.rowRates)
                 setTextViewTextSize(R.id.notif_row_rates, TypedValue.COMPLEX_UNIT_SP, ratesSp)
+                setTextColor(R.id.notif_row_rates, themeColors.secondaryText)
 
                 setProgressBar(
                     R.id.notif_battery_progress,
@@ -814,6 +824,18 @@ class BatteryMonitorService : Service() {
                     snapshot.levelPercent.coerceIn(0, 100),
                     false
                 )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setColorStateList(
+                        R.id.notif_battery_progress,
+                        "setProgressTintList",
+                        ColorStateList.valueOf(themeColors.accent)
+                    )
+                    setColorStateList(
+                        R.id.notif_battery_progress,
+                        "setProgressBackgroundTintList",
+                        ColorStateList.valueOf(themeColors.progressTrack)
+                    )
+                }
 
                 val bodyIds = intArrayOf(
                     R.id.notif_label_unplugged, R.id.notif_unplugged_time, R.id.notif_unplugged_pct, R.id.notif_unplugged_mah,
@@ -824,6 +846,34 @@ class BatteryMonitorService : Service() {
                 )
                 for (id in bodyIds) {
                     setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, bodySp)
+                }
+
+                setTextColor(R.id.notif_label_unplugged, themeColors.accent)
+                setTextColor(R.id.notif_label_screen_on, themeColors.screenOnLabel)
+                setTextColor(R.id.notif_label_screen_off, themeColors.screenOffLabel)
+                setTextColor(R.id.notif_label_deep_sleep, themeColors.deepSleepLabel)
+                setTextColor(R.id.notif_label_awake, themeColors.awakeLabel)
+
+                val primaryValueIds = intArrayOf(
+                    R.id.notif_unplugged_time, R.id.notif_unplugged_pct,
+                    R.id.notif_screen_on_time, R.id.notif_screen_on_pct,
+                    R.id.notif_screen_off_time, R.id.notif_screen_off_pct,
+                    R.id.notif_deep_sleep_time, R.id.notif_deep_sleep_pct,
+                    R.id.notif_awake_time, R.id.notif_awake_pct
+                )
+                for (id in primaryValueIds) {
+                    setTextColor(id, themeColors.primaryText)
+                }
+
+                val secondaryValueIds = intArrayOf(
+                    R.id.notif_unplugged_mah,
+                    R.id.notif_screen_on_mah,
+                    R.id.notif_screen_off_mah,
+                    R.id.notif_deep_sleep_mah,
+                    R.id.notif_awake_mah
+                )
+                for (id in secondaryValueIds) {
+                    setTextColor(id, themeColors.secondaryText)
                 }
 
                 setTextViewText(R.id.notif_unplugged_time, display.unpluggedTime)
@@ -861,6 +911,7 @@ class BatteryMonitorService : Service() {
                 .setSmallIcon(createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
                 .setColor(cardColor)
                 .setColorized(true)
+                .setSubText(batteryHeaderText)
                 .setContentTitle(headline)
                 .setContentText(display.rowRates)
                 .setStyle(NotificationCompat.DecoratedCustomViewStyle())

@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,6 +18,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -27,6 +29,7 @@ import com.example.data.AppFontType
 import com.example.data.AppPopularTheme
 import com.example.data.AppSurfaceStyle
 import com.example.data.AppThemeMode
+import com.example.data.TelemetrySettings
 
 @Immutable
 data class TelemetrySemanticColors(
@@ -365,6 +368,49 @@ fun accentSwatchColor(
     AppAccentPreset.VIOLET -> if (darkTheme) Color(0xFFC4B5FD) else Color(0xFF6441A5)
     AppAccentPreset.ROSE -> if (darkTheme) Color(0xFFF48FB1) else Color(0xFFC2185B)
     AppAccentPreset.TEAL -> if (darkTheme) Color(0xFF4DD0E1) else Color(0xFF00796B)
+}
+
+data class NotificationThemeColors(
+    val cardBackground: Int,
+    val primaryText: Int,
+    val secondaryText: Int,
+    val accent: Int,
+    val progressTrack: Int,
+    val screenOnLabel: Int,
+    val screenOffLabel: Int,
+    val deepSleepLabel: Int,
+    val awakeLabel: Int
+)
+
+fun resolveNotificationThemeColors(
+    context: Context,
+    settings: TelemetrySettings
+): NotificationThemeColors {
+    val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        Configuration.UI_MODE_NIGHT_YES
+    val darkTheme = when (settings.themeMode) {
+        AppThemeMode.SYSTEM -> systemDark
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.DARK -> true
+    }
+    val base = resolveBasePalette(settings.popularTheme, darkTheme, context)
+    val effectiveSurface = if (darkTheme && settings.amoledPureBlack) {
+        Color(0xFF000000)
+    } else {
+        base.surface
+    }
+    val accent = accentSwatchColor(settings.accentPreset, darkTheme, base.defaultAccent)
+    return NotificationThemeColors(
+        cardBackground = effectiveSurface.toArgb(),
+        primaryText = base.onBackground.toArgb(),
+        secondaryText = base.onSurfaceVariant.toArgb(),
+        accent = accent.toArgb(),
+        progressTrack = base.surfaceHighest.toArgb(),
+        screenOnLabel = base.onBackground.toArgb(),
+        screenOffLabel = base.violet.toArgb(),
+        deepSleepLabel = base.emerald.toArgb(),
+        awakeLabel = base.amber.toArgb()
+    )
 }
 
 private fun contrastOnColor(bg: Color): Color =

@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,19 +14,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,8 +41,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.TelemetrySettings
 import com.example.telemetry.BatterySnapshot
 import com.example.ui.components.SectionHeader
@@ -46,41 +52,47 @@ import com.example.ui.components.StatusPillBadge
 import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTelemetryColors
+import kotlin.math.roundToInt
 
-
+/**
+ * Unified BG Monitor card (combines Background Service toggle, Sampling interval, and Battery Optimization whitelist).
+ */
 @Composable
 fun BackgroundProtectionCard(
     keepAliveEnabled: Boolean,
     isServiceRunning: Boolean,
     isIgnoringBatteryOptimizations: Boolean,
     isRootGranted: Boolean,
+    samplingIntervalMs: Long,
     onToggleKeepAlive: (Boolean) -> Unit,
+    onSelectSamplingInterval: (Long) -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
     onWhitelistViaRoot: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
-    val protectionActive = keepAliveEnabled || isServiceRunning
-    val badgeColor = if (isIgnoringBatteryOptimizations) sem.emerald else sem.amber
+    val monitorActive = keepAliveEnabled || isServiceRunning
+    val badgeColor = if (monitorActive) sem.emerald else sem.mutedText
+    val intervals = listOf(1000L to "1s", 2000L to "2s", 5000L to "5s", 10_000L to "10s")
 
     TelemetryCard(
-        accentGlow = if (protectionActive && isIgnoringBatteryOptimizations) sem.emerald else null,
+        accentGlow = if (monitorActive) sem.emerald else null,
         modifier = modifier
     ) {
         SectionHeader(
-            title = "Background Protection",
+            title = "BG Monitor",
             subtitle = if (isIgnoringBatteryOptimizations) {
-                "Android allows unrestricted background monitoring"
+                "Unrestricted background telemetry & persistent foreground service"
             } else {
-                "Keep VoltScope running without Android killing it"
+                "Keep VoltScope running without Android killing background logging"
             },
             icon = Icons.Filled.Shield,
-            accentColor = badgeColor,
+            accentColor = if (monitorActive) sem.emerald else sem.pillAccent,
             trailing = {
                 StatusPillBadge(
-                    label = if (isIgnoringBatteryOptimizations) "Unrestricted" else "Optimized",
+                    label = if (monitorActive) "Active" else "Off",
                     color = badgeColor,
-                    pulsing = protectionActive
+                    pulsing = monitorActive
                 )
             }
         )
@@ -94,23 +106,52 @@ fun BackgroundProtectionCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Keep app alive in background",
+                    text = "Background monitoring",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Runs a persistent foreground service so Android does not suspend live battery logging",
+                    text = "Runs a low-overhead foreground service; pauses root probes when screen is off",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
             Switch(
-                checked = protectionActive,
+                checked = monitorActive,
                 onCheckedChange = onToggleKeepAlive,
                 modifier = Modifier.testTag("keep_alive_background_switch")
             )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Text(
+            text = "Telemetry sampling interval",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            intervals.forEach { (ms, label) ->
+                FilterChip(
+                    selected = samplingIntervalMs == ms,
+                    onClick = { onSelectSamplingInterval(ms) },
+                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = sem.pillAccent.copy(alpha = 0.18f),
+                        selectedLabelColor = sem.pillAccent
+                    ),
+                    modifier = Modifier.testTag("system_sampling_$label")
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -137,7 +178,7 @@ fun BackgroundProtectionCard(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isIgnoringBatteryOptimizations) "Battery Settings" else "Set Unrestricted",
+                    text = if (isIgnoringBatteryOptimizations) "Unrestricted ✓" else "Set Unrestricted",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -171,6 +212,10 @@ fun BackgroundProtectionCard(
     }
 }
 
+/**
+ * Unified Status Bar & Lockscreen Notification card (includes pinned/lockscreen toggles,
+ * live app-theme-matched preview, refresh cycle, font size slider & presets, and now-row items).
+ */
 @Composable
 fun NativeNotificationCard(
     settings: TelemetrySettings,
@@ -179,6 +224,7 @@ fun NativeNotificationCard(
     onToggleNativeNotification: (Boolean) -> Unit,
     onToggleLockscreenNotification: (Boolean) -> Unit,
     onSelectNotificationUpdateInterval: (Long) -> Unit,
+    onSelectNotificationFontSizeSp: (Int) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onToggleShowElectrical: (Boolean) -> Unit,
     onToggleShowTempVoltage: (Boolean) -> Unit,
@@ -189,6 +235,8 @@ fun NativeNotificationCard(
     val enabled = settings.nativeNotificationEnabled
     val display = com.example.service.BatteryMonitorService.formatMetricsDisplay(liveSnapshot, settings)
     val refreshIntervals = listOf(1_000L to "1s", 2_000L to "2s", 5_000L to "5s", 10_000L to "10s", 30_000L to "30s")
+    val fontSizeSp = settings.notificationFontSizeSp.coerceIn(10, 20)
+    val fontPresets = listOf(11, 13, 15, 18)
 
     TelemetryCard(
         accentGlow = if (enabled) sem.pillAccent else null,
@@ -196,7 +244,7 @@ fun NativeNotificationCard(
     ) {
         SectionHeader(
             title = "Status Bar & Lockscreen",
-            subtitle = "Pinned notification with 6-row live battery breakdown",
+            subtitle = "Live color-matched notification with battery progress bar & stats",
             icon = Icons.Filled.NotificationsActive,
             accentColor = if (enabled) sem.emerald else sem.pillAccent,
             trailing = {
@@ -223,7 +271,7 @@ fun NativeNotificationCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Shows color-coded SoC battery badge on the left and stays pinned after Clear All",
+                    text = "Always-expanded notification matching your app colors",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -251,7 +299,7 @@ fun NativeNotificationCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Display full live battery stats publicly on the Android lockscreen",
+                    text = "Display full live battery stats publicly on the lockscreen",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -280,17 +328,17 @@ fun NativeNotificationCard(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Live Colorized Shade & Lockscreen Notification Preview (OctoApp style)
-        val colorizedBg = androidx.compose.ui.graphics.Color(
-            com.example.service.BatteryMonitorService.colorizedCardColorForLevel(liveSnapshot.levelPercent)
-        )
+        // Live Colorized Shade & Lockscreen Notification Preview matching active app theme
+        val colorizedBg = MaterialTheme.colorScheme.surface
         val previewBolt = if (liveSnapshot.isCharging) "⚡" else ""
-        val previewHeadline = "${liveSnapshot.levelPercent}%$previewBolt · ${display.rowNow}"
+        val previewHeader = "VoltScope · ${liveSnapshot.levelPercent}%$previewBolt"
+        val previewHeadline = display.rowNow
         val previewProgress = (liveSnapshot.levelPercent / 100f).coerceIn(0f, 1f)
 
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = colorizedBg,
+            border = BorderStroke(1.dp, sem.border),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -298,56 +346,58 @@ fun NativeNotificationCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = "VoltScope",
+                    text = previewHeader,
                     style = MaterialTheme.typography.labelSmall,
-                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = previewHeadline,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = androidx.compose.ui.graphics.Color.White,
+                    fontSize = (fontSizeSp + 1).coerceAtMost(21).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = display.rowRates,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.90f),
+                    fontSize = (fontSizeSp - 0.5f).coerceAtLeast(9.5f).sp,
+                    fontFamily = JetBrainsMonoFamily,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                // Crisp white horizontal battery progress bar
+                // Horizontal battery progress bar in app accent color
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 2.dp)
                         .height(4.dp)
                         .clip(RoundedCornerShape(3.dp))
-                        .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.30f))
+                        .background(sem.surfaceHighest)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(previewProgress)
                             .height(4.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(androidx.compose.ui.graphics.Color.White)
+                            .background(sem.pillAccent)
                     )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    NotificationPreviewRow("Unplugged", display.unpluggedTime, display.unpluggedPct, display.unpluggedMah, androidx.compose.ui.graphics.Color(0xFFE0F2FE))
-                    NotificationPreviewRow("Screen on", display.screenOnTime, display.screenOnPct, display.screenOnMah, androidx.compose.ui.graphics.Color.White)
-                    NotificationPreviewRow("Screen off", display.screenOffTime, display.screenOffPct, display.screenOffMah, androidx.compose.ui.graphics.Color(0xFFE2E8F0))
-                    NotificationPreviewRow("Deep sleep", display.deepSleepTime, display.deepSleepPct, display.deepSleepMah, androidx.compose.ui.graphics.Color(0xFFA7F3D0))
-                    NotificationPreviewRow("Awake", display.awakeTime, display.awakePct, display.awakeMah, androidx.compose.ui.graphics.Color(0xFFFDE68A))
+                    NotificationPreviewRow("Unplugged", display.unpluggedTime, display.unpluggedPct, display.unpluggedMah, sem.pillAccent, fontSizeSp)
+                    NotificationPreviewRow("Screen on", display.screenOnTime, display.screenOnPct, display.screenOnMah, MaterialTheme.colorScheme.onSurface, fontSizeSp)
+                    NotificationPreviewRow("Screen off", display.screenOffTime, display.screenOffPct, display.screenOffMah, sem.violet, fontSizeSp)
+                    NotificationPreviewRow("Deep sleep", display.deepSleepTime, display.deepSleepPct, display.deepSleepMah, sem.emerald, fontSizeSp)
+                    NotificationPreviewRow("Awake", display.awakeTime, display.awakePct, display.awakeMah, sem.amber, fontSizeSp)
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "Notification refresh cycle",
+            text = "Refresh cycle",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -371,7 +421,89 @@ fun NativeNotificationCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Notification text size",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "${fontSizeSp} sp",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = sem.pillAccent
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            IconButton(
+                onClick = { onSelectNotificationFontSizeSp((fontSizeSp - 1).coerceIn(10, 20)) },
+                modifier = Modifier.testTag("notif_font_size_decrease")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Remove,
+                    contentDescription = "Decrease notification font size",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Slider(
+                value = fontSizeSp.toFloat(),
+                onValueChange = { onSelectNotificationFontSizeSp(it.roundToInt().coerceIn(10, 20)) },
+                valueRange = 10f..20f,
+                steps = 9,
+                colors = SliderDefaults.colors(
+                    thumbColor = sem.pillAccent,
+                    activeTrackColor = sem.pillAccent
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("notif_font_size_slider")
+            )
+            IconButton(
+                onClick = { onSelectNotificationFontSizeSp((fontSizeSp + 1).coerceIn(10, 20)) },
+                modifier = Modifier.testTag("notif_font_size_increase")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Increase notification font size",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            fontPresets.forEach { spVal ->
+                FilterChip(
+                    selected = fontSizeSp == spVal,
+                    onClick = { onSelectNotificationFontSizeSp(spVal) },
+                    label = { Text("${spVal}sp", style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = sem.pillAccent.copy(alpha = 0.18f),
+                        selectedLabelColor = sem.pillAccent
+                    ),
+                    modifier = Modifier.testTag("notif_font_preset_$spVal")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
         Text(
             text = "Now row items",
             style = MaterialTheme.typography.labelMedium,
@@ -423,8 +555,10 @@ private fun NotificationPreviewRow(
     timeText: String,
     pctText: String,
     mahText: String,
-    accent: androidx.compose.ui.graphics.Color
+    accent: androidx.compose.ui.graphics.Color,
+    fontSizeSp: Int
 ) {
+    val size = fontSizeSp.coerceIn(10, 16).sp
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -432,114 +566,67 @@ private fun NotificationPreviewRow(
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
+            fontSize = size,
             fontWeight = FontWeight.Medium,
             color = accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1.18f)
         )
         Text(
             text = timeText,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = androidx.compose.ui.graphics.Color.White,
+            fontSize = size,
+            fontFamily = JetBrainsMonoFamily,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
             modifier = Modifier.weight(0.98f)
         )
         Text(
             text = pctText,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = androidx.compose.ui.graphics.Color.White,
+            fontSize = size,
+            fontFamily = JetBrainsMonoFamily,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
             modifier = Modifier.weight(0.80f)
         )
         Text(
             text = mahText,
-            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
-            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            fontSize = size,
+            fontFamily = JetBrainsMonoFamily,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            maxLines = 1,
             modifier = Modifier.weight(1.04f)
         )
     }
 }
 
 @Composable
-fun SamplingAndAlertsCard(
-    samplingIntervalMs: Long,
+fun BatteryAlertsSettingsCard(
     alertsEnabled: Boolean,
-    onSelectSamplingInterval: (Long) -> Unit,
     onOpenAlerts: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
-    val intervals = listOf(1000L to "1s", 2000L to "2s", 5000L to "5s", 10_000L to "10s")
-
     TelemetryCard(modifier = modifier) {
         SectionHeader(
-            title = "Sampling & Alerts",
-            subtitle = "Uses a persistent root shell & pauses root probes when screen is off",
-            icon = Icons.Filled.Speed,
-            accentColor = sem.cyan
+            title = "Battery Alerts",
+            subtitle = "Thermal limit, high drain spike, and charge target alerts",
+            icon = Icons.Filled.Warning,
+            accentColor = if (alertsEnabled) sem.amber else sem.mutedText,
+            trailing = {
+                OutlinedButton(
+                    onClick = onOpenAlerts,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, sem.pillAccent.copy(alpha = 0.6f)),
+                    modifier = Modifier.testTag("system_manage_alerts_button")
+                ) {
+                    Text(
+                        text = if (alertsEnabled) "Configure" else "Set up",
+                        color = sem.pillAccent
+                    )
+                }
+            }
         )
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Text(
-            text = "Sampling interval",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            intervals.forEach { (ms, label) ->
-                FilterChip(
-                    selected = samplingIntervalMs == ms,
-                    onClick = { onSelectSamplingInterval(ms) },
-                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = sem.cyan.copy(alpha = 0.18f),
-                        selectedLabelColor = sem.cyan
-                    ),
-                    modifier = Modifier.testTag("system_sampling_$label")
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-        HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
-        Spacer(modifier = Modifier.height(14.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Battery alerts",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Thermal limit, high drain spike, and charge target notifications",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            OutlinedButton(
-                onClick = onOpenAlerts,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, sem.pillAccent.copy(alpha = 0.6f)),
-                modifier = Modifier.testTag("system_manage_alerts_button")
-            ) {
-                Text(
-                    text = if (alertsEnabled) "Configure" else "Set up",
-                    color = sem.pillAccent
-                )
-            }
-        }
     }
 }
-

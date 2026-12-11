@@ -250,18 +250,26 @@ data class AppUsageTelemetry(
     val launchCount: Int,
     val cpuUserMs: Long,
     val cpuSystemMs: Long,
+    val bgCpuMs: Long = 0L,
+    val jobTimeMs: Long = 0L,
+    val jobCount: Int = 0,
+    val syncTimeMs: Long = 0L,
+    val syncCount: Int = 0,
     val wakelockTimeMs: Long,
     val wakelockCount: Int,
     val wakelockDetails: List<AppWakelockDetail> = emptyList(),
     val hasActiveWakelock: Boolean = false,
     val rxBytes: Long,
     val txBytes: Long,
+    val bgNetworkBytes: Long = 0L,
     val estimatedMah: Double,
+    val backgroundEstimatedMah: Double = 0.0,
     val estimatedPercent: Float,
     val batteryCapacityPercent: Float,
     val standbyBucket: String,
     val isCurrentlyRunning: Boolean,
-    val hasRootStats: Boolean
+    val hasRootStats: Boolean,
+    val backgroundDataSource: String = "System"
 ) {
     val totalActiveMs: Long get() = totalUsageTimeMs
     val totalCpuMs: Long get() = cpuUserMs + cpuSystemMs

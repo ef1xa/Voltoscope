@@ -55,7 +55,7 @@ enum class AppDestination(val route: String) {
 data class TelemetryUiState(
     val activeTab: AppDestination = AppDestination.LIVE,
     val analyticsSectionIndex: Int = 0, // 0 = Sessions, 1 = Diagnostics
-    val systemSectionIndex: Int = 0,    // 0 = General, 1 = Appearance, 2 = App Logger
+    val systemSectionIndex: Int = 0,    // 0 = General, 1 = Notifications, 2 = Appearance, 3 = Logger
     val rootInfo: RootInfo = RootInfo(),
     val hasUsageAccess: Boolean = false,
     val isIgnoringBatteryOptimizations: Boolean = false,
@@ -300,14 +300,14 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectSystemSection(sectionIndex: Int) {
-        _uiState.update { it.copy(systemSectionIndex = sectionIndex.coerceIn(0, 2)) }
+        _uiState.update { it.copy(systemSectionIndex = sectionIndex.coerceIn(0, 3)) }
     }
 
     fun openSystemSection(sectionIndex: Int) {
         _uiState.update {
             it.copy(
                 activeTab = AppDestination.KERNEL,
-                systemSectionIndex = sectionIndex.coerceIn(0, 2)
+                systemSectionIndex = sectionIndex.coerceIn(0, 3)
             )
         }
     }
@@ -405,18 +405,24 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setThemeMode(mode: AppThemeMode) {
+        val updated = _uiState.value.settings.copy(themeMode = mode)
         viewModelScope.launch { repository.preferences.setThemeMode(mode) }
         AppLogger.info("Theme", "Theme mode set to ${mode.label}")
+        refreshLiveNotificationIfActive(updated, force = true)
     }
 
     fun setPopularTheme(theme: AppPopularTheme) {
+        val updated = _uiState.value.settings.copy(popularTheme = theme)
         viewModelScope.launch { repository.preferences.setPopularTheme(theme) }
         AppLogger.info("Theme", "Popular theme set to ${theme.label}")
+        refreshLiveNotificationIfActive(updated, force = true)
     }
 
     fun setAmoledPureBlack(enabled: Boolean) {
+        val updated = _uiState.value.settings.copy(amoledPureBlack = enabled)
         viewModelScope.launch { repository.preferences.setAmoledPureBlack(enabled) }
         AppLogger.info("Theme", "Pure black AMOLED canvas = $enabled")
+        refreshLiveNotificationIfActive(updated, force = true)
     }
 
     fun setFontType(font: AppFontType) {
@@ -438,8 +444,10 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setAccentPreset(preset: AppAccentPreset) {
+        val updated = _uiState.value.settings.copy(accentPreset = preset)
         viewModelScope.launch { repository.preferences.setAccentPreset(preset) }
         AppLogger.info("Theme", "Accent color set to ${preset.label}")
+        refreshLiveNotificationIfActive(updated, force = true)
     }
 
     fun setCardCornerStyle(style: AppCardCornerStyle) {
@@ -767,8 +775,15 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         val persistedUnpluggedMs = runCatching {
             repository.preferences.settingsFlow.first().lastUnpluggedAtMs
         }.getOrDefault(state.settings.lastUnpluggedAtMs)
+        val rootRealtimeMs = state.kernelSnapshot.rootBatteryRealtimeMs?.takeIf { it > 0L }
+        val rootDerivedSinceMs = rootRealtimeMs?.let { (now - it).coerceAtLeast(0L) }
         val sinceMs = when {
+            // If Android reset batterystats more recently than our saved timestamp
+            // (e.g., phone was charged & unplugged while BG Monitor was off), trust Android's unplugged clock
+            rootDerivedSinceMs != null && (persistedUnpluggedMs <= 0L || rootDerivedSinceMs > persistedUnpluggedMs + 90_000L) ->
+                rootDerivedSinceMs
             persistedUnpluggedMs > 0L -> persistedUnpluggedMs
+            rootDerivedSinceMs != null -> rootDerivedSinceMs
             state.liveSnapshot.totalTimeMs > 0L && !state.liveSnapshot.isCharging ->
                 (now - state.liveSnapshot.totalTimeMs).coerceAtLeast(now - 7L * 86_400_000L)
             else -> now - 86_400_000L
