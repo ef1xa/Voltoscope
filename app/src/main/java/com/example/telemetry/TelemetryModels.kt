@@ -63,6 +63,17 @@ data class BatterySnapshot(
     val awakeScreenOffMs: Long = 0L,
     val deepSleepPercent: Float = 0f,
     val timeStatsSource: String = "SystemClock",
+    // Per-State Drain Rates & Consumption Breakdown
+    val activeRatePercentPerHr: Double = 0.0,
+    val idleRatePercentPerHr: Double = 0.0,
+    val screenOnUsedPercent: Double = 0.0,
+    val screenOnUsedMah: Double = 0.0,
+    val screenOffUsedPercent: Double = 0.0,
+    val screenOffUsedMah: Double = 0.0,
+    val deepSleepUsedPercent: Double = 0.0,
+    val deepSleepUsedMah: Double = 0.0,
+    val awakeScreenOffUsedPercent: Double = 0.0,
+    val awakeScreenOffUsedMah: Double = 0.0,
     // Active Charging / Discharging Session Telemetry
     val sessionElapsedMs: Long = 0L,
     val sessionLevelDelta: Int = 0,

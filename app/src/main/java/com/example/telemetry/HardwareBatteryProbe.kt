@@ -58,6 +58,19 @@ class HardwareBatteryProbe(
     private var sessionSampleCount = 0
     private var lastSampleTimeMs = 0L
     private var lastSnapshot: BatterySnapshot? = null
+    private var prevChargeCounterMah = 0.0
+    private var prevDeepSleepMs = 0L
+
+    // Per-state live discharge accumulators (reset when unplugging or manually resetting session)
+    private var liveScreenOnMah = 0.0
+    private var liveScreenOnTrackedMs = 0L
+    private var liveDeepSleepMah = 0.0
+    private var liveAwakeScreenOffMah = 0.0
+    private var liveScreenOffTrackedMs = 0L
+    private var baselineInitialized = false
+    private var baselineScreenOnMah = 0.0
+    private var baselineDeepSleepMah = 0.0
+    private var baselineAwakeScreenOffMah = 0.0
 
     private var localScreenOnMs = 0L
     private var localTrackedStartMs = 0L
@@ -77,6 +90,15 @@ class HardwareBatteryProbe(
         sessionTempSum = 0.0
         sessionMaxTempC = 0.0
         sessionSampleCount = 0
+        liveScreenOnMah = 0.0
+        liveScreenOnTrackedMs = 0L
+        liveDeepSleepMah = 0.0
+        liveAwakeScreenOffMah = 0.0
+        liveScreenOffTrackedMs = 0L
+        baselineInitialized = false
+        baselineScreenOnMah = 0.0
+        baselineDeepSleepMah = 0.0
+        baselineAwakeScreenOffMah = 0.0
         return archived
     }
 
@@ -249,7 +271,8 @@ class HardwareBatteryProbe(
         val bootUptimeMs = SystemClock.uptimeMillis()
         val bootElapsedMs = SystemClock.elapsedRealtime().coerceAtLeast(1L)
 
-        val sampleDtMs = if (lastSampleTimeMs > 0L) (now - lastSampleTimeMs).coerceIn(0L, 60_000L) else 0L
+        val rawWallDtMs = if (lastSampleTimeMs > 0L) (now - lastSampleTimeMs).coerceAtLeast(0L) else 0L
+        val sampleDtMs = rawWallDtMs.coerceAtMost(60_000L)
         if (localTrackedStartMs == 0L) {
             localTrackedStartMs = now
         } else if (isScreenOn) {
@@ -281,6 +304,9 @@ class HardwareBatteryProbe(
         val deepSleepPercent = ((deepSleepMs.toFloat() / totalTimeMs.coerceAtLeast(1L).toFloat()) * 100f)
             .coerceIn(0f, 100f)
 
+        val effectiveCapacity = (fullChargeCapacityMah ?: designCapacityMah ?: 4000).toDouble()
+            .coerceAtLeast(500.0)
+
         // Update Active Charging / Discharging Session & archive automatically on plug state change
         var completedSession: BatterySessionEntity? = null
         if (!sessionInitialized || sessionCharging != isCharging) {
@@ -303,9 +329,21 @@ class HardwareBatteryProbe(
             sessionTempSum = temperatureC
             sessionMaxTempC = temperatureC
             sessionSampleCount = 1
+            if (!isCharging) {
+                // Fresh unplug or initial discharge session
+                liveScreenOnMah = 0.0
+                liveScreenOnTrackedMs = 0L
+                liveDeepSleepMah = 0.0
+                liveAwakeScreenOffMah = 0.0
+                liveScreenOffTrackedMs = 0L
+                baselineInitialized = false
+            }
+            prevChargeCounterMah = chargeCounterMah
+            prevDeepSleepMs = deepSleepMs
             lastSampleTimeMs = now
         } else {
-            sessionIntegratedMah += abs(currentMa) * (sampleDtMs / 3_600_000.0)
+            val integratedStepMah = abs(currentMa) * (sampleDtMs / 3_600_000.0)
+            sessionIntegratedMah += integratedStepMah
             if (isScreenOn) sessionScreenOnMs += sampleDtMs
             if (abs(powerWatts) > sessionPeakWatts) sessionPeakWatts = abs(powerWatts)
             if (abs(amps) > sessionPeakAmps) sessionPeakAmps = abs(amps)
@@ -314,8 +352,88 @@ class HardwareBatteryProbe(
             sessionCurrentSum += currentMa
             sessionTempSum += temperatureC
             sessionSampleCount++
+
+            // Attribute discharge energy into Screen On vs Screen Off (Deep Sleep + Awake)
+            if (!isCharging && rawWallDtMs > 0L) {
+                val hardwareDropMah = if (prevChargeCounterMah > 0.0 && chargeCounterMah > 0.0) {
+                    (prevChargeCounterMah - chargeCounterMah).takeIf { it in 0.02..(effectiveCapacity * 0.25) }
+                } else null
+                val stepMah = hardwareDropMah ?: integratedStepMah
+                val deepSleepDeltaMs = (deepSleepMs - prevDeepSleepMs).coerceIn(0L, rawWallDtMs)
+
+                if (isScreenOn && deepSleepDeltaMs < rawWallDtMs / 2L) {
+                    liveScreenOnMah += stepMah
+                    liveScreenOnTrackedMs += sampleDtMs
+                } else {
+                    liveScreenOffTrackedMs += rawWallDtMs
+                    val awakeDeltaMs = (rawWallDtMs - deepSleepDeltaMs).coerceAtLeast(0L)
+                    // Deep sleep typically draws ~15 mA vs screen-off awake ~85 mA
+                    val weightedSleep = deepSleepDeltaMs * 0.15
+                    val weightedAwake = awakeDeltaMs * 0.85
+                    val totalWeight = weightedSleep + weightedAwake
+                    if (totalWeight > 0.0) {
+                        liveDeepSleepMah += stepMah * (weightedSleep / totalWeight)
+                        liveAwakeScreenOffMah += stepMah * (weightedAwake / totalWeight)
+                    } else if (deepSleepDeltaMs > 0L) {
+                        liveDeepSleepMah += stepMah
+                    } else {
+                        liveAwakeScreenOffMah += stepMah
+                    }
+                }
+            }
+            prevChargeCounterMah = chargeCounterMah
+            prevDeepSleepMs = deepSleepMs
             lastSampleTimeMs = now
         }
+
+        // Seed initial proportional baseline for time already elapsed before VoltScope opened
+        if (!baselineInitialized && totalTimeMs > 0L) {
+            baselineInitialized = true
+            val estimatedUsedSinceFullMah = ((100 - levelPercent).coerceAtLeast(0) / 100.0) * effectiveCapacity
+            val wScreenOn = screenOnTimeMs * 1.00
+            val wAwakeOff = awakeScreenOffMs * 0.24
+            val wDeepSleep = deepSleepMs * 0.035
+            val totalWeight = wScreenOn + wAwakeOff + wDeepSleep
+            if (estimatedUsedSinceFullMah > 0.0 && totalWeight > 0.0) {
+                baselineScreenOnMah = estimatedUsedSinceFullMah * (wScreenOn / totalWeight)
+                baselineAwakeScreenOffMah = estimatedUsedSinceFullMah * (wAwakeOff / totalWeight)
+                baselineDeepSleepMah = estimatedUsedSinceFullMah * (wDeepSleep / totalWeight)
+            } else {
+                baselineScreenOnMah = 0.0
+                baselineAwakeScreenOffMah = 0.0
+                baselineDeepSleepMah = 0.0
+            }
+        }
+
+        val screenOnUsedMah = baselineScreenOnMah + liveScreenOnMah
+        val deepSleepUsedMah = baselineDeepSleepMah + liveDeepSleepMah
+        val awakeScreenOffUsedMah = baselineAwakeScreenOffMah + liveAwakeScreenOffMah
+        val screenOffUsedMah = deepSleepUsedMah + awakeScreenOffUsedMah
+
+        val screenOnUsedPercent = (screenOnUsedMah / effectiveCapacity) * 100.0
+        val deepSleepUsedPercent = (deepSleepUsedMah / effectiveCapacity) * 100.0
+        val awakeScreenOffUsedPercent = (awakeScreenOffUsedMah / effectiveCapacity) * 100.0
+        val screenOffUsedPercent = deepSleepUsedPercent + awakeScreenOffUsedPercent
+
+        val activeRatePercentPerHr = when {
+            liveScreenOnTrackedMs >= 30_000L && liveScreenOnMah > 0.05 ->
+                ((liveScreenOnMah / effectiveCapacity) * 100.0) / (liveScreenOnTrackedMs / 3_600_000.0)
+            isScreenOn && !isCharging && abs(currentMa) > 1.0 ->
+                (abs(currentMa) / effectiveCapacity) * 100.0
+            screenOnTimeMs >= 60_000L && screenOnUsedPercent > 0.05 ->
+                screenOnUsedPercent / (screenOnTimeMs / 3_600_000.0)
+            else -> 0.0
+        }.coerceIn(0.0, 100.0)
+
+        val idleRatePercentPerHr = when {
+            liveScreenOffTrackedMs >= 30_000L && (liveDeepSleepMah + liveAwakeScreenOffMah) > 0.02 ->
+                (((liveDeepSleepMah + liveAwakeScreenOffMah) / effectiveCapacity) * 100.0) / (liveScreenOffTrackedMs / 3_600_000.0)
+            !isScreenOn && !isCharging && abs(currentMa) > 1.0 ->
+                (abs(currentMa) / effectiveCapacity) * 100.0
+            screenOffTimeMs >= 60_000L && screenOffUsedPercent > 0.05 ->
+                screenOffUsedPercent / (screenOffTimeMs / 3_600_000.0)
+            else -> 0.0
+        }.coerceIn(0.0, 50.0)
 
         val sessionElapsedMs = (now - sessionStartTimeMs).coerceAtLeast(0L)
         val sessionLevelDelta = levelPercent - sessionStartLevel
@@ -323,7 +441,6 @@ class HardwareBatteryProbe(
             abs(chargeCounterMah - sessionStartChargeMah)
         } else 0.0
         val sessionMahDelta = if (counterDelta >= 1.0) counterDelta else sessionIntegratedMah
-        val effectiveCapacity = (fullChargeCapacityMah ?: designCapacityMah ?: 4000).toDouble()
         val sessionRatePercentPerHr = when {
             sessionElapsedMs >= 60_000L && abs(sessionLevelDelta) >= 1 ->
                 (sessionLevelDelta.toDouble() / (sessionElapsedMs / 3_600_000.0))
@@ -422,6 +539,16 @@ class HardwareBatteryProbe(
             awakeScreenOffMs = awakeScreenOffMs,
             deepSleepPercent = deepSleepPercent,
             timeStatsSource = timeStatsSource,
+            activeRatePercentPerHr = activeRatePercentPerHr,
+            idleRatePercentPerHr = idleRatePercentPerHr,
+            screenOnUsedPercent = screenOnUsedPercent,
+            screenOnUsedMah = screenOnUsedMah,
+            screenOffUsedPercent = screenOffUsedPercent,
+            screenOffUsedMah = screenOffUsedMah,
+            deepSleepUsedPercent = deepSleepUsedPercent,
+            deepSleepUsedMah = deepSleepUsedMah,
+            awakeScreenOffUsedPercent = awakeScreenOffUsedPercent,
+            awakeScreenOffUsedMah = awakeScreenOffUsedMah,
             sessionElapsedMs = sessionElapsedMs,
             sessionLevelDelta = sessionLevelDelta,
             sessionMahDelta = sessionMahDelta,

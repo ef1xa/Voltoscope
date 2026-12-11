@@ -24,6 +24,8 @@ class KernelProbe(
     private val rootShell: RootShellExecutor
 ) {
     private val packageManager = context.packageManager
+    private var lastLoggedKernelSummary: String? = null
+    private var lastLoggedKernelAtMs: Long = 0L
 
     suspend fun sampleKernel(useRoot: Boolean): KernelSnapshot = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -41,11 +43,13 @@ class KernelProbe(
         } else 0
         val activeKernelCount = wakeupSources.count { it.isActive }
 
-        AppLogger.telemetry(
-            "Kernel",
-            "Sampled (root=$useRoot): ${sysfsNodes.size} sysfs, ${thermalZones.size} thermal, " +
-                "${cpuCores.size} CPU cores, ${activeUserspaceWakelocks.size} active locks, ${alarmWakeups.size} alarm apps"
-        )
+        val summary = "Sampled (root=$useRoot): ${sysfsNodes.size} sysfs, ${thermalZones.size} thermal, " +
+            "${cpuCores.size} CPU cores, ${activeUserspaceWakelocks.size} active locks, ${alarmWakeups.size} alarm apps"
+        if (summary != lastLoggedKernelSummary || now - lastLoggedKernelAtMs >= 60_000L) {
+            lastLoggedKernelSummary = summary
+            lastLoggedKernelAtMs = now
+            AppLogger.telemetry("Kernel", summary)
+        }
 
         KernelSnapshot(
             sysfsNodes = sysfsNodes,

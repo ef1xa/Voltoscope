@@ -412,6 +412,8 @@ fun NativeNotificationCard(
     liveSnapshot: BatterySnapshot,
     hasNotificationPermission: Boolean,
     onToggleNativeNotification: (Boolean) -> Unit,
+    onToggleLockscreenNotification: (Boolean) -> Unit,
+    onSelectNotificationUpdateInterval: (Long) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onToggleShowElectrical: (Boolean) -> Unit,
     onToggleShowTempVoltage: (Boolean) -> Unit,
@@ -420,53 +422,16 @@ fun NativeNotificationCard(
 ) {
     val sem = LocalTelemetryColors.current
     val enabled = settings.nativeNotificationEnabled
-
-    val stateLabel = if (liveSnapshot.isCharging) "Charging" else "Discharging"
-    val sign = if (liveSnapshot.amps >= 0) "+" else ""
-    val previewTitle = if (settings.notifShowElectrical) {
-        String.format(
-            Locale.US,
-            "%d%% • %s (%s%.2f W)",
-            liveSnapshot.levelPercent,
-            stateLabel,
-            sign,
-            liveSnapshot.powerWatts
-        )
-    } else {
-        "${liveSnapshot.levelPercent}% • $stateLabel"
-    }
-
-    val previewParts = buildList {
-        if (settings.notifShowElectrical) {
-            add(String.format(Locale.US, "%s%.0f mA", sign, liveSnapshot.currentMa))
-        }
-        if (settings.notifShowTempVoltage) {
-            add(String.format(Locale.US, "%.2f V • %.1f°C", liveSnapshot.volts, liveSnapshot.temperatureC))
-        }
-        if (settings.notifShowEta) {
-            val eta = when {
-                liveSnapshot.isCharging && liveSnapshot.chargeTimeRemainingMs != null ->
-                    "Full in ${FormatUtils.formatDuration(liveSnapshot.chargeTimeRemainingMs)}"
-                !liveSnapshot.isCharging && liveSnapshot.estimatedDrainRemainingMs != null ->
-                    "${FormatUtils.formatDuration(liveSnapshot.estimatedDrainRemainingMs)} left"
-                else -> null
-            }
-            if (eta != null) add(eta)
-        }
-    }
-    val previewSummary = if (previewParts.isNotEmpty()) {
-        previewParts.joinToString("  •  ")
-    } else {
-        "${liveSnapshot.levelPercent}% • ${liveSnapshot.pluggedSource}"
-    }
+    val display = com.example.service.BatteryMonitorService.formatMetricsDisplay(liveSnapshot, settings)
+    val refreshIntervals = listOf(5_000L to "5s", 10_000L to "10s", 15_000L to "15s", 30_000L to "30s")
 
     TelemetryCard(
         accentGlow = if (enabled) sem.pillAccent else null,
         modifier = modifier
     ) {
         SectionHeader(
-            title = "Android Native Notification",
-            subtitle = "Always stays pinned in status bar even after clearing notifications",
+            title = "Status Bar & Lockscreen",
+            subtitle = "Pinned notification with 6-row live battery breakdown",
             icon = Icons.Filled.NotificationsActive,
             accentColor = if (enabled) sem.emerald else sem.pillAccent,
             trailing = {
@@ -487,13 +452,13 @@ fun NativeNotificationCard(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Pinned status-bar battery notification",
+                    text = "Pinned status-bar notification",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Displays a color-coded SoC battery badge on the left and automatically re-pins if cleared",
+                    text = "Shows color-coded SoC battery badge on the left and stays pinned after Clear All",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -503,6 +468,34 @@ fun NativeNotificationCard(
                 checked = enabled,
                 onCheckedChange = onToggleNativeNotification,
                 modifier = Modifier.testTag("native_notification_switch")
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Show on lockscreen",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Display full live battery stats publicly on the Android lockscreen",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Switch(
+                checked = settings.lockscreenNotificationEnabled,
+                onCheckedChange = onToggleLockscreenNotification,
+                modifier = Modifier.testTag("lockscreen_notification_switch")
             )
         }
 
@@ -520,92 +513,125 @@ fun NativeNotificationCard(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
 
-        // Compact live notification shade preview with color-coded SoC icon + % left
+        // Live 6-row Lockscreen & Shade Notification Preview
         val socColor = androidx.compose.ui.graphics.Color(
             com.example.service.BatteryMonitorService.socColorForLevel(liveSnapshot.levelPercent)
         )
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = sem.surfaceElevated,
-            border = BorderStroke(1.dp, socColor.copy(alpha = 0.5f)),
+            border = BorderStroke(1.dp, socColor.copy(alpha = 0.45f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Mini SoC battery badge matching Android native notification large icon
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = socColor.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, socColor.copy(alpha = 0.7f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    // Mini SoC battery badge matching left notification icon
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = socColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, socColor.copy(alpha = 0.7f))
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(12.dp)
-                                .height(22.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .border(1.5.dp, socColor, RoundedCornerShape(3.dp))
-                                .padding(2.dp),
-                            contentAlignment = Alignment.BottomCenter
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            val fillFraction = (liveSnapshot.levelPercent / 100f).coerceIn(0.05f, 1f)
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height((18f * fillFraction).dp)
-                                    .clip(RoundedCornerShape(1.5.dp))
-                                    .background(socColor)
+                                    .width(10.dp)
+                                    .height(20.dp)
+                                    .clip(RoundedCornerShape(2.5.dp))
+                                    .border(1.5.dp, socColor, RoundedCornerShape(2.5.dp))
+                                    .padding(1.5.dp),
+                                contentAlignment = Alignment.BottomCenter
+                            ) {
+                                val fillFraction = (liveSnapshot.levelPercent / 100f).coerceIn(0.05f, 1f)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height((16f * fillFraction).dp)
+                                        .clip(RoundedCornerShape(1.dp))
+                                        .background(socColor)
+                                )
+                            }
+                            Text(
+                                text = "${liveSnapshot.levelPercent}%",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = socColor
                             )
                         }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${liveSnapshot.levelPercent}%",
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = socColor
+                            text = display.rowNow,
+                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = display.rowRates,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "NOTIFICATION PREVIEW",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = previewTitle,
-                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = previewSummary,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    NotificationPreviewRow("Screen on", display.screenOnTime, display.screenOnPct, display.screenOnMah, sem.cyan)
+                    NotificationPreviewRow("Screen off", display.screenOffTime, display.screenOffPct, display.screenOffMah, sem.violet)
+                    NotificationPreviewRow("Deep sleep", display.deepSleepTime, display.deepSleepPct, display.deepSleepMah, sem.emerald)
+                    NotificationPreviewRow("Awake", display.awakeTime, display.awakePct, display.awakeMah, sem.amber)
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
-            text = "Basic info shown",
+            text = "Notification refresh cycle",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            refreshIntervals.forEach { (ms, label) ->
+                FilterChip(
+                    selected = settings.notificationUpdateIntervalMs == ms,
+                    onClick = { onSelectNotificationUpdateInterval(ms) },
+                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = sem.pillAccent.copy(alpha = 0.18f),
+                        selectedLabelColor = sem.pillAccent
+                    ),
+                    modifier = Modifier.testTag("notif_refresh_$label")
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "Now row items",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -618,7 +644,7 @@ fun NativeNotificationCard(
             FilterChip(
                 selected = settings.notifShowElectrical,
                 onClick = { onToggleShowElectrical(!settings.notifShowElectrical) },
-                label = { Text("W / mA", style = MaterialTheme.typography.labelMedium) },
+                label = { Text("mA / W", style = MaterialTheme.typography.labelMedium) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = sem.pillAccent.copy(alpha = 0.18f),
                     selectedLabelColor = sem.pillAccent
@@ -628,7 +654,7 @@ fun NativeNotificationCard(
             FilterChip(
                 selected = settings.notifShowTempVoltage,
                 onClick = { onToggleShowTempVoltage(!settings.notifShowTempVoltage) },
-                label = { Text("V / °C", style = MaterialTheme.typography.labelMedium) },
+                label = { Text("Temp °C", style = MaterialTheme.typography.labelMedium) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = sem.pillAccent.copy(alpha = 0.18f),
                     selectedLabelColor = sem.pillAccent
@@ -646,6 +672,47 @@ fun NativeNotificationCard(
                 modifier = Modifier.testTag("notif_toggle_eta")
             )
         }
+    }
+}
+
+@Composable
+private fun NotificationPreviewRow(
+    label: String,
+    timeText: String,
+    pctText: String,
+    mahText: String,
+    accent: androidx.compose.ui.graphics.Color
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = accent,
+            modifier = Modifier.weight(1.1f)
+        )
+        Text(
+            text = timeText,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = pctText,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(0.7f)
+        )
+        Text(
+            text = mahText,
+            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.95f)
+        )
     }
 }
 

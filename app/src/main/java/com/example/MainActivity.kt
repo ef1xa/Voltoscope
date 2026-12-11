@@ -556,6 +556,8 @@ private fun VoltScopeAppContent(
                                     onOpenBatteryOptimizationSettings = openBatteryOptimizationSettings,
                                     onWhitelistBatteryOptViaRoot = viewModel::whitelistBatteryOptimizationViaRoot,
                                     onToggleNativeNotification = handleNativeNotificationToggle,
+                                    onToggleLockscreenNotification = viewModel::setLockscreenNotificationEnabled,
+                                    onSelectNotificationUpdateInterval = viewModel::setNotificationUpdateInterval,
                                     onRequestNotificationPermission = requestAlertNotifPermission,
                                     onToggleNotifElectrical = viewModel::setNotifShowElectrical,
                                     onToggleNotifTempVoltage = viewModel::setNotifShowTempVoltage,

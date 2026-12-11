@@ -189,9 +189,10 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                         if (state.settings.nativeNotificationEnabled || state.isBgServiceRunning) {
                             BatteryMonitorService.postNativeStatusNotification(
-                                getApplication(),
-                                snapshot,
-                                state.settings
+                                context = getApplication(),
+                                snapshot = snapshot,
+                                settings = state.settings,
+                                force = false
                             )
                         }
                     }.onFailure { err ->
@@ -415,8 +416,13 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             repository.preferences.setNativeNotificationEnabled(enabled)
         }
         if (enabled) {
-            BatteryMonitorService.postNativeStatusNotification(ctx, _uiState.value.liveSnapshot, updated)
-            AppLogger.info("Notification", "Pinned status-bar notification enabled")
+            BatteryMonitorService.postNativeStatusNotification(
+                context = ctx,
+                snapshot = _uiState.value.liveSnapshot,
+                settings = updated,
+                force = true
+            )
+            AppLogger.info("Notification", "Pinned status-bar & lockscreen notification enabled")
             _uiState.update { it.copy(statusToastMessage = "Pinned status-bar notification enabled") }
         } else {
             if (!_uiState.value.settings.keepAliveBackground) {
@@ -429,30 +435,45 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setLockscreenNotificationEnabled(enabled: Boolean) {
+        val updated = _uiState.value.settings.copy(lockscreenNotificationEnabled = enabled)
+        viewModelScope.launch { repository.preferences.setLockscreenNotificationEnabled(enabled) }
+        AppLogger.info("Notification", "Lockscreen notification ${if (enabled) "enabled" else "hidden"}")
+        refreshLiveNotificationIfActive(updated, force = true)
+    }
+
+    fun setNotificationUpdateInterval(intervalMs: Long) {
+        val updated = _uiState.value.settings.copy(notificationUpdateIntervalMs = intervalMs)
+        viewModelScope.launch { repository.preferences.setNotificationUpdateInterval(intervalMs) }
+        AppLogger.info("Notification", "Notification refresh cycle set to ${intervalMs / 1000}s")
+        refreshLiveNotificationIfActive(updated, force = true)
+    }
+
     fun setNotifShowElectrical(show: Boolean) {
         val updated = _uiState.value.settings.copy(notifShowElectrical = show)
         viewModelScope.launch { repository.preferences.setNotifShowElectrical(show) }
-        refreshLiveNotificationIfActive(updated)
+        refreshLiveNotificationIfActive(updated, force = true)
     }
 
     fun setNotifShowTempVoltage(show: Boolean) {
         val updated = _uiState.value.settings.copy(notifShowTempVoltage = show)
         viewModelScope.launch { repository.preferences.setNotifShowTempVoltage(show) }
-        refreshLiveNotificationIfActive(updated)
+        refreshLiveNotificationIfActive(updated, force = true)
     }
 
     fun setNotifShowEta(show: Boolean) {
         val updated = _uiState.value.settings.copy(notifShowEta = show)
         viewModelScope.launch { repository.preferences.setNotifShowEta(show) }
-        refreshLiveNotificationIfActive(updated)
+        refreshLiveNotificationIfActive(updated, force = true)
     }
 
-    private fun refreshLiveNotificationIfActive(settings: TelemetrySettings) {
+    private fun refreshLiveNotificationIfActive(settings: TelemetrySettings, force: Boolean = false) {
         if (settings.nativeNotificationEnabled || _uiState.value.isBgServiceRunning) {
             BatteryMonitorService.postNativeStatusNotification(
-                getApplication(),
-                _uiState.value.liveSnapshot,
-                settings
+                context = getApplication(),
+                snapshot = _uiState.value.liveSnapshot,
+                settings = settings,
+                force = force
             )
         }
     }

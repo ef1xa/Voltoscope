@@ -7,4 +7,11 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <color name="notif_text_primary">#FF12161E</color>
+    <color name="notif_text_secondary">#FF4E5969</color>
+    <color name="notif_divider">#22000000</color>
+    <color name="notif_accent_active">#FF0284C7</color>
+    <color name="notif_accent_idle">#FF6366F1</color>
+    <color name="notif_accent_sleep">#FF059669</color>
+    <color name="notif_accent_awake">#FFD97706</color>
 </resources>
