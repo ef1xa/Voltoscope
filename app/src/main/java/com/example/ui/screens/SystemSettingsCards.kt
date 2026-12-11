@@ -521,35 +521,84 @@ fun NativeNotificationCard(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Compact live notification shade preview
+        // Compact live notification shade preview with color-coded SoC icon + % left
+        val socColor = androidx.compose.ui.graphics.Color(
+            com.example.service.BatteryMonitorService.socColorForLevel(liveSnapshot.levelPercent)
+        )
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = sem.surfaceElevated,
-            border = BorderStroke(1.dp, sem.border.copy(alpha = 0.6f)),
+            border = BorderStroke(1.dp, socColor.copy(alpha = 0.5f)),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                Text(
-                    text = "NOTIFICATION PREVIEW",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = previewTitle,
-                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = previewSummary,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Mini SoC battery badge matching Android native notification large icon
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = socColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, socColor.copy(alpha = 0.7f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(12.dp)
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .border(1.5.dp, socColor, RoundedCornerShape(3.dp))
+                                .padding(2.dp),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            val fillFraction = (liveSnapshot.levelPercent / 100f).coerceIn(0.05f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height((18f * fillFraction).dp)
+                                    .clip(RoundedCornerShape(1.5.dp))
+                                    .background(socColor)
+                            )
+                        }
+                        Text(
+                            text = "${liveSnapshot.levelPercent}%",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = socColor
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "NOTIFICATION PREVIEW",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = previewTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = previewSummary,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
 

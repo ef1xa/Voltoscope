@@ -271,11 +271,21 @@ private fun VoltScopeAppContent(
     }
 
     val openUsageSettings = {
-        runCatching {
+        val openedDirect = runCatching {
             val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!openedDirect) {
+            runCatching {
+                val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+            }
         }
         Unit
     }
@@ -514,6 +524,8 @@ private fun VoltScopeAppContent(
                                 AppDestination.APPS -> AppConsumptionScreen(
                                     uiState = uiState,
                                     onOpenUsageAccessSettings = openUsageSettings,
+                                    onGrantUsageAccessViaRoot = viewModel::grantUsageAccessViaRoot,
+                                    onOpenOwnAppInfo = { openAppSystemSettings(context.packageName) },
                                     onRefreshApps = viewModel::refreshAppUsageNow,
                                     onFilterChange = viewModel::setAppFilterMode,
                                     onSortChange = viewModel::setAppSortMode,

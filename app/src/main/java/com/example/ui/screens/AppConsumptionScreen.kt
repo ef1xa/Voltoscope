@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.LockClock
@@ -86,6 +87,8 @@ import java.util.Locale
 fun AppConsumptionScreen(
     uiState: TelemetryUiState,
     onOpenUsageAccessSettings: () -> Unit,
+    onGrantUsageAccessViaRoot: () -> Unit,
+    onOpenOwnAppInfo: () -> Unit,
     onRefreshApps: () -> Unit,
     onFilterChange: (AppFilterMode) -> Unit,
     onSortChange: (AppSortMode) -> Unit,
@@ -180,26 +183,83 @@ fun AppConsumptionScreen(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = stringResource(R.string.usage_banner_body),
+                        text = if (uiState.rootInfo.isGranted) {
+                            "Android 13+ blocks sideloaded Usage Access in Settings. Tap Grant via Root to activate it instantly."
+                        } else {
+                            "If Usage Access is greyed out on Android 13+, tap App Info → ⋮ menu → Allow restricted settings, then enable Usage Access."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = onOpenUsageAccessSettings,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = sem.amber,
-                            contentColor = MaterialTheme.colorScheme.background
-                        ),
-                        modifier = Modifier.testTag("grant_usage_access_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Settings,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_grant_usage))
+                        if (uiState.rootInfo.isGranted) {
+                            Button(
+                                onClick = onGrantUsageAccessViaRoot,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = sem.emerald,
+                                    contentColor = MaterialTheme.colorScheme.background
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("grant_usage_root_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Terminal,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Grant via Root", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenUsageAccessSettings,
+                                border = BorderStroke(1.dp, sem.amber.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("grant_usage_access_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = null,
+                                    tint = sem.amber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Settings", color = sem.amber, maxLines = 1)
+                            }
+                        } else {
+                            Button(
+                                onClick = onOpenUsageAccessSettings,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = sem.amber,
+                                    contentColor = MaterialTheme.colorScheme.background
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("grant_usage_access_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_grant_usage), maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenOwnAppInfo,
+                                border = BorderStroke(1.dp, sem.border),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_own_app_info_button")
+                            ) {
+                                Text("App Info", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }

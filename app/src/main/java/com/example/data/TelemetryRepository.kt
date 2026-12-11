@@ -108,6 +108,19 @@ class TelemetryRepository(context: Context) {
         return rootShell.execSu("dumpsys deviceidle whitelist +$pkg").isSuccess
     }
 
+    suspend fun grantUsageAccessViaRoot(): Boolean {
+        val pkg = appContext.packageName
+        val uid = android.os.Process.myUid()
+        val script = """
+            appops set $pkg android:get_usage_stats allow 2>/dev/null || appops set $pkg GET_USAGE_STATS allow 2>/dev/null || cmd appops set --uid $uid GET_USAGE_STATS allow 2>/dev/null || true
+            appops set $pkg android:access_restricted_settings allow 2>/dev/null || appops set $pkg ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null || true
+            pm grant $pkg android.permission.PACKAGE_USAGE_STATS 2>/dev/null || true
+            true
+        """.trimIndent()
+        rootShell.execSu(script, timeoutMs = 4000L)
+        return hasUsageAccess()
+    }
+
     suspend fun collectAppUsage(
         useRoot: Boolean,
         avgCurrentMa: Double,

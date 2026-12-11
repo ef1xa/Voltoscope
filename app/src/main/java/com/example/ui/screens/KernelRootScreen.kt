@@ -599,13 +599,29 @@ fun KernelRootScreen(
                             title = "Device Thermal Sensors",
                             subtitle = "${kernel.thermalZones.size} temperature zones monitored",
                             icon = Icons.Filled.Thermostat,
-                            accentColor = sem.amber
+                            accentColor = sem.amber,
+                            trailing = {
+                                IconButton(
+                                    onClick = onRefreshKernel,
+                                    modifier = Modifier.testTag("refresh_thermal_sensors_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = "Refresh thermal sensors",
+                                        tint = sem.amber
+                                    )
+                                }
+                            }
                         )
                         Spacer(modifier = Modifier.height(14.dp))
 
                         if (kernel.thermalZones.isEmpty()) {
                             Text(
-                                text = "No thermal sensors available without root access.",
+                                text = if (root.isGranted) {
+                                    "No active thermal sensors reported yet. Tap refresh to re-scan kernel thermal zones and Android Thermal HAL."
+                                } else {
+                                    "Grant root access above to view all device thermal sensors."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

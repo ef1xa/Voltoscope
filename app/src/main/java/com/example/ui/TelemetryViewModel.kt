@@ -231,7 +231,12 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
             val root = repository.probeRoot()
-            _uiState.update { it.copy(rootInfo = root) }
+            val usageGranted = if (root.isGranted && !repository.hasUsageAccess()) {
+                repository.grantUsageAccessViaRoot()
+            } else {
+                repository.hasUsageAccess()
+            }
+            _uiState.update { it.copy(rootInfo = root, hasUsageAccess = usageGranted) }
             refreshKernelNow()
             refreshAppUsageNow()
         }
@@ -391,9 +396,15 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _uiState.update { it.copy(rootInfo = it.rootInfo.copy(state = RootState.CHECKING)) }
             val result = repository.probeRoot()
+            val usageGranted = if (result.isGranted && !repository.hasUsageAccess()) {
+                repository.grantUsageAccessViaRoot()
+            } else {
+                repository.hasUsageAccess()
+            }
             _uiState.update {
                 it.copy(
                     rootInfo = result,
+                    hasUsageAccess = usageGranted,
                     statusToastMessage = if (result.isGranted) {
                         "Root granted (${result.suVersion})"
                     } else {
@@ -403,6 +414,38 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             }
             refreshKernelNow()
             refreshAppUsageNow()
+        }
+    }
+
+    fun grantUsageAccessViaRoot() {
+        if (_uiState.value.isSimulationMode) {
+            _uiState.update { it.copy(hasUsageAccess = true, statusToastMessage = "Usage Access active in Demo mode") }
+            return
+        }
+        viewModelScope.launch {
+            val root = if (_uiState.value.rootInfo.isGranted) _uiState.value.rootInfo else repository.probeRoot()
+            if (!root.isGranted) {
+                _uiState.update {
+                    it.copy(
+                        rootInfo = root,
+                        statusToastMessage = "Root required to auto-grant Usage Access — unlock Restricted Settings in App Info first"
+                    )
+                }
+                return@launch
+            }
+            val granted = repository.grantUsageAccessViaRoot()
+            _uiState.update {
+                it.copy(
+                    rootInfo = root,
+                    hasUsageAccess = granted,
+                    statusToastMessage = if (granted) {
+                        "Usage Access granted via Root"
+                    } else {
+                        "Restricted settings unlocked — enable toggle in Usage Settings"
+                    }
+                )
+            }
+            if (granted) refreshAppUsageNow()
         }
     }
 

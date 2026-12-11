@@ -1,6 +1,9 @@
 package com.example.telemetry
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -291,7 +294,7 @@ class KernelProbe(
                   if [ -d "${'$'}dir" ]; then
                     for k in ${interestingKeys.joinToString(" ")}; do
                       if [ -r "${'$'}dir/${'$'}k" ]; then
-                        v=${'$'}(cat "${'$'}dir/${'$'}k" 2>/dev/null | head -n 1)
+                        read -r v < "${'$'}dir/${'$'}k" 2>/dev/null || v=""
                         if [ -n "${'$'}v" ]; then
                           echo "${'$'}catg|${'$'}dir/${'$'}k|${'$'}k|${'$'}v"
                         fi
@@ -299,9 +302,10 @@ class KernelProbe(
                     done
                   fi
                 done
+                true
             """.trimIndent()
-            val res = rootShell.execSu(script, timeoutMs = 3000L)
-            if (res.isSuccess) {
+            val res = rootShell.execSu(script, timeoutMs = 4500L)
+            if (res.stdout.isNotBlank()) {
                 res.stdout.lineSequence().forEach { line ->
                     val parts = line.split("|")
                     if (parts.size >= 4) {
@@ -392,16 +396,17 @@ class KernelProbe(
                 for i in ${'$'}(seq 0 ${coreCount - 1}); do
                   base="/sys/devices/system/cpu/cpu${'$'}i"
                   on="1"
-                  if [ -r "${'$'}base/online" ]; then on=${'$'}(cat "${'$'}base/online" 2>/dev/null); fi
-                  cur=${'$'}(cat "${'$'}base/cpufreq/scaling_cur_freq" 2>/dev/null || echo "0")
-                  min=${'$'}(cat "${'$'}base/cpufreq/cpuinfo_min_freq" 2>/dev/null || echo "0")
-                  max=${'$'}(cat "${'$'}base/cpufreq/cpuinfo_max_freq" 2>/dev/null || echo "0")
-                  gov=${'$'}(cat "${'$'}base/cpufreq/scaling_governor" 2>/dev/null || echo "unknown")
+                  [ -r "${'$'}base/online" ] && read -r on < "${'$'}base/online" 2>/dev/null || true
+                  cur="0"; [ -r "${'$'}base/cpufreq/scaling_cur_freq" ] && read -r cur < "${'$'}base/cpufreq/scaling_cur_freq" 2>/dev/null || true
+                  min="0"; [ -r "${'$'}base/cpufreq/cpuinfo_min_freq" ] && read -r min < "${'$'}base/cpufreq/cpuinfo_min_freq" 2>/dev/null || true
+                  max="0"; [ -r "${'$'}base/cpufreq/cpuinfo_max_freq" ] && read -r max < "${'$'}base/cpufreq/cpuinfo_max_freq" 2>/dev/null || true
+                  gov="unknown"; [ -r "${'$'}base/cpufreq/scaling_governor" ] && read -r gov < "${'$'}base/cpufreq/scaling_governor" 2>/dev/null || true
                   echo "${'$'}i|${'$'}on|${'$'}cur|${'$'}min|${'$'}max|${'$'}gov"
                 done
+                true
             """.trimIndent()
-            val res = rootShell.execSu(script, timeoutMs = 2500L)
-            if (res.isSuccess && res.stdout.isNotBlank()) {
+            val res = rootShell.execSu(script, timeoutMs = 4000L)
+            if (res.stdout.isNotBlank()) {
                 return res.stdout.lineSequence().mapNotNull { line ->
                     val p = line.split("|")
                     if (p.size >= 6) {
@@ -438,42 +443,140 @@ class KernelProbe(
 
     private suspend fun readThermalZones(useRoot: Boolean): List<ThermalZoneInfo> {
         val zones = mutableListOf<ThermalZoneInfo>()
+
         if (useRoot) {
+            // 1. Zero-fork POSIX shell scan of /sys/class/thermal & /sys/class/hwmon
             val script = """
                 for z in /sys/class/thermal/thermal_zone*; do
-                  if [ -d "${'$'}z" ]; then
-                    name=${'$'}(basename "${'$'}z")
-                    t=${'$'}(cat "${'$'}z/type" 2>/dev/null || echo "${'$'}name")
-                    v=${'$'}(cat "${'$'}z/temp" 2>/dev/null || echo "")
-                    if [ -n "${'$'}v" ]; then echo "${'$'}name|${'$'}t|${'$'}v"; fi
-                  fi
+                  [ -r "${'$'}z/temp" ] || continue
+                  v=""
+                  read -r v < "${'$'}z/temp" 2>/dev/null || continue
+                  [ -n "${'$'}v" ] || continue
+                  name="${'$'}{z##*/}"
+                  t=""
+                  [ -r "${'$'}z/type" ] && read -r t < "${'$'}z/type" 2>/dev/null || true
+                  echo "${'$'}name|${'$'}{t:-${'$'}name}|${'$'}v"
                 done
+                for h in /sys/class/hwmon/hwmon*/temp*_input; do
+                  [ -r "${'$'}h" ] || continue
+                  v=""
+                  read -r v < "${'$'}h" 2>/dev/null || continue
+                  [ -n "${'$'}v" ] || continue
+                  d="${'$'}{h%/*}"
+                  n=""
+                  [ -r "${'$'}d/name" ] && read -r n < "${'$'}d/name" 2>/dev/null || true
+                  echo "${'$'}{d##*/}_${'$'}{h##*/}|${'$'}{n:-hwmon}|${'$'}v"
+                done
+                true
             """.trimIndent()
-            val res = rootShell.execSu(script, timeoutMs = 2500L)
-            if (res.isSuccess) {
+            val res = rootShell.execSu(script, timeoutMs = 5000L)
+            if (res.stdout.isNotBlank()) {
                 res.stdout.lineSequence().forEach { line ->
                     val p = line.split("|")
                     if (p.size >= 3) {
                         val raw = p[2].trim().toDoubleOrNull() ?: return@forEach
                         val tempC = normalizeThermalTemp(raw)
-                        if (tempC in 5.0..120.0) {
-                            zones += ThermalZoneInfo(zone = p[0], type = p[1].trim(), tempC = tempC)
+                        if (tempC in 5.0..115.0) {
+                            zones += ThermalZoneInfo(
+                                zone = p[0].trim(),
+                                type = p[1].trim().ifBlank { p[0].trim() },
+                                tempC = tempC
+                            )
                         }
                     }
                 }
             }
-        } else {
+
+            // 2. Android Thermal HAL via `dumpsys thermalservice` (works even when sysfs is SELinux-restricted)
+            val halZones = readThermalServiceHalRoot()
+            if (halZones.isNotEmpty()) {
+                val existingTypes = zones.map { it.type.lowercase(Locale.US) }.toMutableSet()
+                halZones.forEach { hz ->
+                    if (existingTypes.add(hz.type.lowercase(Locale.US))) {
+                        zones += hz
+                    }
+                }
+            }
+        }
+
+        // 3. Direct non-root /sys/class/thermal fallback
+        if (zones.isEmpty()) {
             val thermalRoot = File("/sys/class/thermal")
             thermalRoot.listFiles()?.filter { it.name.startsWith("thermal_zone") }?.forEach { dir ->
                 val type = rootShell.readFileDirect("${dir.absolutePath}/type") ?: dir.name
                 val raw = rootShell.readFileDirect("${dir.absolutePath}/temp")?.toDoubleOrNull() ?: return@forEach
                 val tempC = normalizeThermalTemp(raw)
-                if (tempC in 5.0..120.0) {
+                if (tempC in 5.0..115.0) {
                     zones += ThermalZoneInfo(zone = dir.name, type = type, tempC = tempC)
                 }
             }
         }
-        return zones.sortedByDescending { it.tempC }.take(16)
+
+        // 4. Guaranteed battery thermistor fallback via Android BatteryManager broadcast
+        if (zones.isEmpty()) {
+            val batteryIntent = runCatching {
+                context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }.getOrNull()
+            val rawTempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            if (rawTempTenths != null && rawTempTenths != Int.MIN_VALUE) {
+                val batteryTempC = rawTempTenths / 10.0
+                if (batteryTempC in 5.0..115.0) {
+                    zones += ThermalZoneInfo(zone = "battery", type = "Battery Thermistor", tempC = batteryTempC)
+                }
+            }
+        }
+
+        return zones
+            .distinctBy { it.type.lowercase(Locale.US) }
+            .sortedByDescending { it.tempC }
+            .take(24)
+    }
+
+    /**
+     * Parses `su -c "dumpsys thermalservice"` for Android HAL thermal sensors
+     * (e.g. `Temperature{mValue=34.2, mType=2, mName=battery, mStatus=0}`).
+     */
+    private suspend fun readThermalServiceHalRoot(): List<ThermalZoneInfo> {
+        val res = rootShell.execSu("dumpsys thermalservice", timeoutMs = 4000L)
+        if (res.stdout.isBlank()) return emptyList()
+
+        val tempRegex = Regex("""Temperature\{mValue=([-0-9.]+),\s*mType=(\d+),\s*mName=([^,}]+)""")
+        val results = mutableListOf<ThermalZoneInfo>()
+        var inHalSection = false
+
+        res.stdout.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            if (trimmed.contains("Current temperatures from HAL", ignoreCase = true) ||
+                trimmed.contains("Cached temperatures", ignoreCase = true)
+            ) {
+                inHalSection = true
+            }
+            val match = tempRegex.find(trimmed) ?: return@forEach
+            val value = match.groupValues[1].toDoubleOrNull() ?: return@forEach
+            val typeId = match.groupValues[2].toIntOrNull() ?: -1
+            val rawName = match.groupValues[3].trim()
+            val tempC = normalizeThermalTemp(value)
+            if (tempC in 5.0..115.0 && rawName.isNotBlank()) {
+                val label = when {
+                    rawName.length > 2 -> rawName
+                    typeId == 0 -> "CPU ($rawName)"
+                    typeId == 1 -> "GPU ($rawName)"
+                    typeId == 2 -> "Battery ($rawName)"
+                    typeId == 3 -> "Skin ($rawName)"
+                    typeId == 4 -> "USB Port ($rawName)"
+                    typeId == 5 -> "Power Amp ($rawName)"
+                    else -> rawName
+                }
+                if (inHalSection || results.size < 32) {
+                    results += ThermalZoneInfo(
+                        zone = "hal_$rawName",
+                        type = label,
+                        tempC = tempC
+                    )
+                }
+            }
+        }
+        return results
     }
 
     private fun normalizeThermalTemp(raw: Double): Double = when {
