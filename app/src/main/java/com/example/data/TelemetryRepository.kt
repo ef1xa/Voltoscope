@@ -77,6 +77,12 @@ class TelemetryRepository(context: Context) {
         val snapshot = result.snapshot
         if (result.completedSession != null) {
             sessionDao.insertSession(result.completedSession)
+            val completed = result.completedSession
+            val kind = if (completed.isCharging) "Charging" else "Discharging"
+            AppLogger.info(
+                "Session",
+                "Auto-saved $kind session (${completed.startLevel}% -> ${completed.endLevel}%, ${completed.durationMs / 60_000L}m)"
+            )
         }
 
         val entity = BatterySampleEntity(

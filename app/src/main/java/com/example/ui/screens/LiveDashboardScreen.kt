@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.WarningAmber
@@ -67,7 +66,6 @@ import com.example.ui.components.HeroBatteryRing
 import com.example.ui.components.MiniSparklineCanvas
 import com.example.ui.components.PairedHistoryBarChart
 import com.example.ui.components.ScallopedBadge
-import com.example.ui.components.ScoreRingGauge
 import com.example.ui.components.SoftAccentPill
 import com.example.ui.components.StackedRatioBar
 import com.example.ui.components.TelemetryCard
@@ -93,6 +91,7 @@ fun LiveDashboardScreen(
     onResetChargeSession: () -> Unit,
     onOpenAlerts: () -> Unit,
     onOpenAppsTab: () -> Unit,
+    onOpenHealthTab: () -> Unit,
     onOpenChartsTab: () -> Unit,
     onOpenKernelTab: () -> Unit,
     onSelectApp: (AppUsageTelemetry) -> Unit,
@@ -514,7 +513,8 @@ fun LiveDashboardScreen(
                         contentPadding = PaddingValues(16.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { onOpenKernelTab() }
+                            .testTag("overview_battery_health_card")
+                            .clickable { onOpenHealthTab() }
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -590,14 +590,13 @@ fun LiveDashboardScreen(
                     }
                 }
 
-                // RIGHT COLUMN: Current Session (Tall Bento Card)
+                // RIGHT COLUMN: Current Session (Tall Bento Card — auto-created when unplugging from charger)
                 TelemetryCard(
                     contentPadding = PaddingValues(16.dp),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .testTag("reset_session_button")
-                        .clickable { onResetChargeSession() }
+                        .testTag("current_session_card")
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -613,12 +612,17 @@ fun LiveDashboardScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        Icon(
-                            imageVector = Icons.Filled.BookmarkAdd,
-                            contentDescription = "Save current session",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = sem.surfaceElevated
+                        ) {
+                            Text(
+                                text = "Auto",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1188,61 +1192,7 @@ fun LiveDashboardScreen(
             }
         }
 
-        // 7. SUMMARY RING CARD (Matches bottom "Weekly summary / 95 / Excellent" card)
-        item(key = "battery_summary_ring") {
-            val sleepScore = remember(snap.deepSleepPercent, snap.healthPercent, kernel.activeWakelockCount) {
-                val base = (snap.healthPercent ?: 92)
-                val sleepBonus = (snap.deepSleepPercent * 0.12f).roundToInt()
-                val lockPenalty = (kernel.activeWakelockCount * 2).coerceAtMost(10)
-                (base + sleepBonus - lockPenalty).coerceIn(50, 99)
-            }
-            val scoreLabel = when {
-                sleepScore >= 90 -> "Excellent"
-                sleepScore >= 75 -> "Good"
-                else -> "Moderate"
-            }
-
-            TelemetryCard(
-                contentPadding = PaddingValues(18.dp),
-                modifier = Modifier.clickable { onOpenChartsTab() }
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    ScoreRingGauge(score = sleepScore, sizeDp = 66.dp)
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Battery summary",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        SoftAccentPill(text = scoreLabel)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "${FormatUtils.formatDuration(snap.screenOnTimeMs)} screen on • ${snap.deepSleepPercent.toInt()}% deep sleep",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = "View summary details",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-
-        // 8. COMPACT QUICK CONTROLS STRIP (Background Monitoring & Root Status)
+        // 7. COMPACT QUICK CONTROLS STRIP (Background Monitoring & Root Status)
         item(key = "quick_controls_footer") {
             Row(
                 modifier = Modifier.fillMaxWidth(),

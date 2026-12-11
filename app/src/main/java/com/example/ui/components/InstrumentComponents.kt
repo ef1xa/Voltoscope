@@ -47,7 +47,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Matte charcoal AMOLED bento card with generous 24dp corners and crisp hairline outline.
+ * Expressive bento card honoring the active theme's corner style and surface style.
  */
 @Composable
 fun TelemetryCard(
@@ -57,19 +57,41 @@ fun TelemetryCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val sem = LocalTelemetryColors.current
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
+    val cardColor = when (sem.surfaceStyle) {
+        com.example.data.AppSurfaceStyle.OUTLINED -> MaterialTheme.colorScheme.surface
+        com.example.data.AppSurfaceStyle.FILLED -> sem.surfaceElevated.copy(alpha = 0.72f)
+        com.example.data.AppSurfaceStyle.ELEVATED -> MaterialTheme.colorScheme.surface
+    }
+    val cardBorder = when (sem.surfaceStyle) {
+        com.example.data.AppSurfaceStyle.OUTLINED -> BorderStroke(
             width = 1.dp,
             color = if (accentGlow != null && accentGlow == sem.crimson) {
-                sem.crimson.copy(alpha = 0.25f)
+                sem.crimson.copy(alpha = 0.28f)
             } else {
                 sem.border.copy(alpha = 0.75f)
             }
-        ),
-        tonalElevation = 0.dp
+        )
+        com.example.data.AppSurfaceStyle.FILLED -> if (accentGlow != null && accentGlow == sem.crimson) {
+            BorderStroke(1.dp, sem.crimson.copy(alpha = 0.30f))
+        } else {
+            null
+        }
+        com.example.data.AppSurfaceStyle.ELEVATED -> BorderStroke(
+            width = 1.25.dp,
+            color = (accentGlow ?: sem.pillAccent).copy(alpha = 0.26f)
+        )
+    }
+    val elevation = when (sem.surfaceStyle) {
+        com.example.data.AppSurfaceStyle.ELEVATED -> 4.dp
+        else -> 0.dp
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = cardColor,
+        border = cardBorder,
+        tonalElevation = elevation,
+        shadowElevation = elevation
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),

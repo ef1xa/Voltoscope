@@ -8,11 +8,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.example.MainActivity
-import com.example.R
 import com.example.data.TelemetrySettings
 import com.example.service.BatteryMonitorService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +48,7 @@ object AlertMonitor {
             triggerIfCooledDown(
                 context = context,
                 snapshot = snapshot,
+                settings = settings,
                 type = AlertType.THERMAL,
                 now = now,
                 notificationId = 5101,
@@ -70,6 +71,7 @@ object AlertMonitor {
             triggerIfCooledDown(
                 context = context,
                 snapshot = snapshot,
+                settings = settings,
                 type = AlertType.HIGH_DRAIN,
                 now = now,
                 notificationId = 5102,
@@ -90,6 +92,7 @@ object AlertMonitor {
             triggerIfCooledDown(
                 context = context,
                 snapshot = snapshot,
+                settings = settings,
                 type = AlertType.CHARGE_TARGET,
                 now = now,
                 notificationId = 5103,
@@ -108,6 +111,7 @@ object AlertMonitor {
     private fun triggerIfCooledDown(
         context: Context,
         snapshot: BatterySnapshot,
+        settings: TelemetrySettings,
         type: AlertType,
         now: Long,
         notificationId: Int,
@@ -129,7 +133,15 @@ object AlertMonitor {
         )
         _alertHistory.update { list -> (listOf(event) + list).take(30) }
         AppLogger.warn("Alert", "$title — $message")
-        postNotification(context, snapshot, notificationId, title, message)
+        postNotification(
+            context = context,
+            snapshot = snapshot,
+            notificationId = notificationId,
+            title = title,
+            message = message,
+            eventTimestampMs = event.timestampMs,
+            fontSizeSp = settings.notificationFontSizeSp
+        )
     }
 
     private fun postNotification(
@@ -137,7 +149,9 @@ object AlertMonitor {
         snapshot: BatterySnapshot,
         notificationId: Int,
         title: String,
-        message: String
+        message: String,
+        eventTimestampMs: Long,
+        fontSizeSp: Int
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -169,20 +183,43 @@ object AlertMonitor {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val clampedSp = fontSizeSp.coerceIn(10, 20)
+        val styledTitle = BatteryMonitorService.buildStyledNotificationText(
+            context = context,
+            text = title,
+            sizeSp = (clampedSp + 0.5f).coerceAtMost(21f),
+            bold = true
+        )
+        val styledMessage = BatteryMonitorService.buildStyledNotificationText(
+            context = context,
+            text = message,
+            sizeSp = clampedSp.toFloat()
+        )
+
         val socColor = BatteryMonitorService.socColorForLevel(snapshot.levelPercent)
         val socBadge = BatteryMonitorService.createLargeSocBitmap(snapshot.levelPercent, snapshot.isCharging)
-        val alertViews = RemoteViews(context.packageName, R.layout.notification_battery_alert).apply {
-            setImageViewBitmap(R.id.alert_soc_badge, socBadge)
-            setTextViewText(R.id.alert_title, title)
-            setTextViewText(R.id.alert_message, message)
-        }
+        val localDeviceUser = Person.Builder()
+            .setKey("voltscope_device_owner")
+            .setName("Device")
+            .build()
+        val alertPerson = Person.Builder()
+            .setKey("voltscope_alert_$notificationId")
+            .setName(styledTitle)
+            .setIcon(IconCompat.createWithBitmap(socBadge))
+            .setImportant(true)
+            .build()
+        val style = NotificationCompat.MessagingStyle(localDeviceUser)
+            .setGroupConversation(false)
+            .setConversationTitle(null)
+            .addMessage(styledMessage, eventTimestampMs, alertPerson)
 
         val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
             .setSmallIcon(BatteryMonitorService.createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
             .setColor(socColor)
-            .setCustomContentView(alertViews)
-            .setCustomBigContentView(alertViews)
-            .setCustomHeadsUpContentView(alertViews)
+            .setContentTitle(styledTitle)
+            .setContentText(styledMessage)
+            .setStyle(style)
+            .setSortKey("0001")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setShowWhen(false)

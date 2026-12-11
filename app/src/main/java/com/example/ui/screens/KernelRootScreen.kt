@@ -38,7 +38,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AppAccentPreset
+import com.example.data.AppCardCornerStyle
 import com.example.data.AppFontType
+import com.example.data.AppPopularTheme
+import com.example.data.AppSurfaceStyle
 import com.example.data.AppThemeMode
 import com.example.telemetry.AppLogEntry
 import com.example.telemetry.RootState
@@ -67,8 +70,14 @@ fun KernelRootScreen(
     onSelectSamplingInterval: (Long) -> Unit,
     onOpenAlerts: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
+    onSelectPopularTheme: (AppPopularTheme) -> Unit,
+    onToggleAmoledPureBlack: (Boolean) -> Unit,
     onSelectFontType: (AppFontType) -> Unit,
+    onSelectAppFontScale: (Float) -> Unit,
+    onSelectNotificationFontSizeSp: (Int) -> Unit,
     onSelectAccentPreset: (AppAccentPreset) -> Unit,
+    onSelectCardCornerStyle: (AppCardCornerStyle) -> Unit,
+    onSelectSurfaceStyle: (AppSurfaceStyle) -> Unit,
     onToggleKeepAliveBackground: (Boolean) -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
     onWhitelistBatteryOptViaRoot: () -> Unit,
@@ -279,13 +288,35 @@ fun KernelRootScreen(
             }
 
             1 -> {
-                // Appearance: Theme Mode, Accent Color, Font Type
-                item(key = "theme_settings_card") {
-                    ThemeCustomizationCard(
+                // Appearance: 5 Popular Themes, Accent & Card Styling, Typography & App Font Size, Notification Font Size
+                item(key = "popular_themes_card") {
+                    PopularThemesAndModeCard(
                         settings = uiState.settings,
                         onSelectThemeMode = onSelectThemeMode,
+                        onSelectPopularTheme = onSelectPopularTheme,
+                        onToggleAmoledPureBlack = onToggleAmoledPureBlack
+                    )
+                }
+                item(key = "accent_surface_card") {
+                    AccentAndSurfaceCard(
+                        settings = uiState.settings,
                         onSelectAccentPreset = onSelectAccentPreset,
-                        onSelectFontType = onSelectFontType
+                        onSelectCardCornerStyle = onSelectCardCornerStyle,
+                        onSelectSurfaceStyle = onSelectSurfaceStyle
+                    )
+                }
+                item(key = "typography_app_size_card") {
+                    TypographyAndAppFontSizeCard(
+                        settings = uiState.settings,
+                        onSelectFontType = onSelectFontType,
+                        onSelectAppFontScale = onSelectAppFontScale
+                    )
+                }
+                item(key = "notification_font_size_card") {
+                    NotificationFontSizeCard(
+                        settings = uiState.settings,
+                        liveSnapshot = uiState.liveSnapshot,
+                        onSelectNotificationFontSizeSp = onSelectNotificationFontSizeSp
                     )
                 }
             }

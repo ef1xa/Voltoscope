@@ -310,8 +310,15 @@ class HardwareBatteryProbe(
         // Update Active Charging / Discharging Session & archive automatically on plug state change
         var completedSession: BatterySessionEntity? = null
         if (!sessionInitialized || sessionCharging != isCharging) {
-            if (sessionInitialized && lastSnapshot != null) {
-                completedSession = buildSessionEntity(lastSnapshot!!, minDurationMs = 15_000L)
+            val wasInitialized = sessionInitialized
+            if (wasInitialized && lastSnapshot != null) {
+                completedSession = buildSessionEntity(lastSnapshot!!, minDurationMs = 10_000L)
+                val transitionLabel = if (isCharging) {
+                    "Charger connected ($pluggedSource) — started new charging session at $levelPercent%"
+                } else {
+                    "Unplugged from charger — started new discharge session at $levelPercent%"
+                }
+                AppLogger.info("Session", transitionLabel)
             }
             sessionInitialized = true
             sessionCharging = isCharging

@@ -32,11 +32,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.BatteryStd
+import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Tune
@@ -85,6 +87,7 @@ import com.example.ui.AppDestination
 import com.example.ui.TelemetryViewModel
 import com.example.ui.screens.AlertsConfigScreen
 import com.example.ui.screens.AppConsumptionScreen
+import com.example.ui.screens.BatteryHealthScreen
 import com.example.ui.screens.ChartsLabScreen
 import com.example.ui.screens.KernelRootScreen
 import com.example.ui.screens.LiveDashboardScreen
@@ -140,8 +143,13 @@ fun VoltScopeApp(
 
     VoltScopeTheme(
         themeMode = uiState.settings.themeMode,
+        popularTheme = uiState.settings.popularTheme,
         accentPreset = uiState.settings.accentPreset,
-        fontType = uiState.settings.fontType
+        fontType = uiState.settings.fontType,
+        cardCornerStyle = uiState.settings.cardCornerStyle,
+        surfaceStyle = uiState.settings.surfaceStyle,
+        amoledPureBlack = uiState.settings.amoledPureBlack,
+        appFontScale = uiState.settings.appFontScale
     ) {
         VoltScopeAppContent(viewModel = viewModel)
     }
@@ -337,6 +345,7 @@ private fun VoltScopeAppContent(
         listOf(
             NavItemSpec(AppDestination.LIVE, R.string.nav_live, Icons.Filled.BatteryChargingFull, Icons.Outlined.BatteryStd),
             NavItemSpec(AppDestination.APPS, R.string.nav_apps, Icons.Filled.Apps, Icons.Outlined.Apps),
+            NavItemSpec(AppDestination.HEALTH, R.string.nav_health, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
             NavItemSpec(AppDestination.CHARTS, R.string.nav_charts, Icons.Filled.ShowChart, Icons.Outlined.ShowChart),
             NavItemSpec(AppDestination.KERNEL, R.string.nav_kernel, Icons.Filled.Tune, Icons.Outlined.Tune)
         )
@@ -347,6 +356,7 @@ private fun VoltScopeAppContent(
         uiState.inspectedApp != null -> uiState.inspectedApp?.appName ?: "App Details"
         uiState.activeTab == AppDestination.LIVE -> stringResource(R.string.app_name)
         uiState.activeTab == AppDestination.APPS -> "App Usage"
+        uiState.activeTab == AppDestination.HEALTH -> "Battery Health"
         uiState.activeTab == AppDestination.CHARTS -> "Analytics"
         else -> "System"
     }
@@ -515,6 +525,7 @@ private fun VoltScopeAppContent(
                                     onResetChargeSession = viewModel::resetChargeSession,
                                     onOpenAlerts = { viewModel.setShowAlertsPanel(true) },
                                     onOpenAppsTab = { viewModel.selectTab(AppDestination.APPS) },
+                                    onOpenHealthTab = { viewModel.selectTab(AppDestination.HEALTH) },
                                     onOpenChartsTab = { viewModel.openAnalyticsSection(0) },
                                     onOpenKernelTab = { viewModel.openAnalyticsSection(2) },
                                     onSelectApp = viewModel::inspectApp
@@ -531,6 +542,10 @@ private fun VoltScopeAppContent(
                                     onToggleSystemApps = viewModel::setShowSystemApps,
                                     onSelectApp = viewModel::inspectApp,
                                     onOpenAppSystemSettings = openAppSystemSettings
+                                )
+                                AppDestination.HEALTH -> BatteryHealthScreen(
+                                    uiState = uiState,
+                                    onRefreshDiagnostics = viewModel::refreshKernelNow
                                 )
                                 AppDestination.CHARTS -> ChartsLabScreen(
                                     uiState = uiState,
@@ -555,8 +570,14 @@ private fun VoltScopeAppContent(
                                     onSelectSamplingInterval = viewModel::setSamplingInterval,
                                     onOpenAlerts = { viewModel.setShowAlertsPanel(true) },
                                     onSelectThemeMode = viewModel::setThemeMode,
+                                    onSelectPopularTheme = viewModel::setPopularTheme,
+                                    onToggleAmoledPureBlack = viewModel::setAmoledPureBlack,
                                     onSelectFontType = viewModel::setFontType,
+                                    onSelectAppFontScale = viewModel::setAppFontScale,
+                                    onSelectNotificationFontSizeSp = viewModel::setNotificationFontSizeSp,
                                     onSelectAccentPreset = viewModel::setAccentPreset,
+                                    onSelectCardCornerStyle = viewModel::setCardCornerStyle,
+                                    onSelectSurfaceStyle = viewModel::setSurfaceStyle,
                                     onToggleKeepAliveBackground = handleKeepAliveToggle,
                                     onOpenBatteryOptimizationSettings = openBatteryOptimizationSettings,
                                     onWhitelistBatteryOptViaRoot = viewModel::whitelistBatteryOptimizationViaRoot,

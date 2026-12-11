@@ -6,7 +6,10 @@ import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AppAccentPreset
+import com.example.data.AppCardCornerStyle
 import com.example.data.AppFontType
+import com.example.data.AppPopularTheme
+import com.example.data.AppSurfaceStyle
 import com.example.data.AppThemeMode
 import com.example.data.BatterySampleEntity
 import com.example.data.BatterySessionEntity
@@ -42,6 +45,7 @@ import kotlinx.coroutines.launch
 enum class AppDestination(val route: String) {
     LIVE("live"),
     APPS("apps"),
+    HEALTH("health"),
     CHARTS("charts"),
     KERNEL("kernel")
 }
@@ -249,7 +253,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(activeTab = tab) }
         when (tab) {
             AppDestination.APPS -> refreshAppUsageNow()
-            AppDestination.CHARTS -> refreshKernelNow()
+            AppDestination.HEALTH, AppDestination.CHARTS -> refreshKernelNow()
             else -> Unit
         }
     }
@@ -379,14 +383,47 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         AppLogger.info("Theme", "Theme mode set to ${mode.label}")
     }
 
+    fun setPopularTheme(theme: AppPopularTheme) {
+        viewModelScope.launch { repository.preferences.setPopularTheme(theme) }
+        AppLogger.info("Theme", "Popular theme set to ${theme.label}")
+    }
+
+    fun setAmoledPureBlack(enabled: Boolean) {
+        viewModelScope.launch { repository.preferences.setAmoledPureBlack(enabled) }
+        AppLogger.info("Theme", "Pure black AMOLED canvas = $enabled")
+    }
+
     fun setFontType(font: AppFontType) {
         viewModelScope.launch { repository.preferences.setFontType(font) }
         AppLogger.info("Theme", "Font type set to ${font.label}")
     }
 
+    fun setAppFontScale(scale: Float) {
+        val clamped = scale.coerceIn(0.75f, 1.35f)
+        viewModelScope.launch { repository.preferences.setAppFontScale(clamped) }
+    }
+
+    fun setNotificationFontSizeSp(sizeSp: Int) {
+        val clamped = sizeSp.coerceIn(10, 20)
+        val updated = _uiState.value.settings.copy(notificationFontSizeSp = clamped)
+        viewModelScope.launch { repository.preferences.setNotificationFontSizeSp(clamped) }
+        AppLogger.info("Notification", "Notification font size set to ${clamped}sp")
+        refreshLiveNotificationIfActive(updated, force = true)
+    }
+
     fun setAccentPreset(preset: AppAccentPreset) {
         viewModelScope.launch { repository.preferences.setAccentPreset(preset) }
         AppLogger.info("Theme", "Accent color set to ${preset.label}")
+    }
+
+    fun setCardCornerStyle(style: AppCardCornerStyle) {
+        viewModelScope.launch { repository.preferences.setCardCornerStyle(style) }
+        AppLogger.info("Theme", "Card corner style set to ${style.label}")
+    }
+
+    fun setSurfaceStyle(style: AppSurfaceStyle) {
+        viewModelScope.launch { repository.preferences.setSurfaceStyle(style) }
+        AppLogger.info("Theme", "Card surface style set to ${style.label}")
     }
 
     fun setKeepAliveBackground(enabled: Boolean) {

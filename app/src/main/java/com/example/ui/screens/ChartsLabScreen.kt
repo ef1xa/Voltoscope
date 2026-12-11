@@ -311,7 +311,7 @@ fun ChartsLabScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "Sessions are saved automatically when you plug or unplug your charger, or tap Save session on the Overview tab.",
+                                text = "Sessions are created automatically whenever you plug in or unplug your charger.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

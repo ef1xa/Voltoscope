@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -24,6 +25,19 @@ enum class AppThemeMode(val label: String) {
     }
 }
 
+enum class AppPopularTheme(val label: String, val tagline: String) {
+    AMOLED_MIDNIGHT("AMOLED Midnight", "True black OLED & crisp silver"),
+    CATPPUCCIN("Catppuccin", "Mocha & Latte warm pastels"),
+    NORD("Nord Frost", "Arctic polar slate & frost cyan"),
+    DRACULA("Dracula", "Deep slate with neon violet"),
+    MATERIAL_YOU("Material You", "Dynamic wallpaper color palette");
+
+    companion object {
+        fun fromStored(value: String?): AppPopularTheme =
+            entries.firstOrNull { it.name == value } ?: AMOLED_MIDNIGHT
+    }
+}
+
 enum class AppFontType(val label: String, val description: String) {
     GEOMETRIC("Space Grotesk", "Modern geometric headings"),
     CLEAN("Inter", "Clean uniform sans-serif"),
@@ -37,12 +51,14 @@ enum class AppFontType(val label: String, val description: String) {
 }
 
 enum class AppAccentPreset(val label: String) {
-    PERIWINKLE("Silver"),
+    PERIWINKLE("Theme"),
     MINT("Mint"),
     SKY("Sky"),
     CORAL("Coral"),
     AMBER("Amber"),
-    VIOLET("Violet");
+    VIOLET("Violet"),
+    ROSE("Rose"),
+    TEAL("Teal");
 
     companion object {
         fun fromStored(value: String?): AppAccentPreset =
@@ -50,10 +66,38 @@ enum class AppAccentPreset(val label: String) {
     }
 }
 
+enum class AppCardCornerStyle(val label: String, val mediumDp: Int, val smallDp: Int, val largeDp: Int) {
+    SHARP("Compact", 12, 8, 16),
+    ROUNDED("Rounded", 24, 12, 28),
+    SOFT("Soft", 32, 16, 36);
+
+    companion object {
+        fun fromStored(value: String?): AppCardCornerStyle =
+            entries.firstOrNull { it.name == value } ?: ROUNDED
+    }
+}
+
+enum class AppSurfaceStyle(val label: String) {
+    OUTLINED("Outlined"),
+    FILLED("Filled"),
+    ELEVATED("Elevated");
+
+    companion object {
+        fun fromStored(value: String?): AppSurfaceStyle =
+            entries.firstOrNull { it.name == value } ?: OUTLINED
+    }
+}
+
 data class TelemetrySettings(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val popularTheme: AppPopularTheme = AppPopularTheme.AMOLED_MIDNIGHT,
     val fontType: AppFontType = AppFontType.GEOMETRIC,
     val accentPreset: AppAccentPreset = AppAccentPreset.PERIWINKLE,
+    val cardCornerStyle: AppCardCornerStyle = AppCardCornerStyle.ROUNDED,
+    val surfaceStyle: AppSurfaceStyle = AppSurfaceStyle.OUTLINED,
+    val amoledPureBlack: Boolean = false,
+    val appFontScale: Float = 1.0f,
+    val notificationFontSizeSp: Int = 13,
     val keepAliveBackground: Boolean = false,
     val nativeNotificationEnabled: Boolean = false,
     val lockscreenNotificationEnabled: Boolean = true,
@@ -75,8 +119,14 @@ class TelemetryPreferences(private val context: Context) {
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("app_theme_mode")
+        val POPULAR_THEME = stringPreferencesKey("app_popular_theme")
         val FONT_TYPE = stringPreferencesKey("app_font_type")
         val ACCENT_PRESET = stringPreferencesKey("app_accent_preset")
+        val CARD_CORNER_STYLE = stringPreferencesKey("app_card_corner_style")
+        val SURFACE_STYLE = stringPreferencesKey("app_surface_style")
+        val AMOLED_PURE_BLACK = booleanPreferencesKey("amoled_pure_black")
+        val APP_FONT_SCALE = floatPreferencesKey("app_font_scale")
+        val NOTIFICATION_FONT_SIZE_SP = intPreferencesKey("notification_font_size_sp")
         val KEEP_ALIVE_BG = booleanPreferencesKey("keep_alive_background")
         val NATIVE_NOTIF_ENABLED = booleanPreferencesKey("native_notification_enabled")
         val LOCKSCREEN_NOTIF_ENABLED = booleanPreferencesKey("lockscreen_notification_enabled")
@@ -97,8 +147,14 @@ class TelemetryPreferences(private val context: Context) {
     val settingsFlow: Flow<TelemetrySettings> = context.telemetryDataStore.data.map { prefs ->
         TelemetrySettings(
             themeMode = AppThemeMode.fromStored(prefs[Keys.THEME_MODE]),
+            popularTheme = AppPopularTheme.fromStored(prefs[Keys.POPULAR_THEME]),
             fontType = AppFontType.fromStored(prefs[Keys.FONT_TYPE]),
             accentPreset = AppAccentPreset.fromStored(prefs[Keys.ACCENT_PRESET]),
+            cardCornerStyle = AppCardCornerStyle.fromStored(prefs[Keys.CARD_CORNER_STYLE]),
+            surfaceStyle = AppSurfaceStyle.fromStored(prefs[Keys.SURFACE_STYLE]),
+            amoledPureBlack = prefs[Keys.AMOLED_PURE_BLACK] ?: false,
+            appFontScale = (prefs[Keys.APP_FONT_SCALE] ?: 1.0f).coerceIn(0.75f, 1.35f),
+            notificationFontSizeSp = (prefs[Keys.NOTIFICATION_FONT_SIZE_SP] ?: 13).coerceIn(10, 20),
             keepAliveBackground = prefs[Keys.KEEP_ALIVE_BG] ?: false,
             nativeNotificationEnabled = prefs[Keys.NATIVE_NOTIF_ENABLED] ?: false,
             lockscreenNotificationEnabled = prefs[Keys.LOCKSCREEN_NOTIF_ENABLED] ?: true,
@@ -121,12 +177,36 @@ class TelemetryPreferences(private val context: Context) {
         context.telemetryDataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
+    suspend fun setPopularTheme(theme: AppPopularTheme) {
+        context.telemetryDataStore.edit { it[Keys.POPULAR_THEME] = theme.name }
+    }
+
     suspend fun setFontType(font: AppFontType) {
         context.telemetryDataStore.edit { it[Keys.FONT_TYPE] = font.name }
     }
 
     suspend fun setAccentPreset(preset: AppAccentPreset) {
         context.telemetryDataStore.edit { it[Keys.ACCENT_PRESET] = preset.name }
+    }
+
+    suspend fun setCardCornerStyle(style: AppCardCornerStyle) {
+        context.telemetryDataStore.edit { it[Keys.CARD_CORNER_STYLE] = style.name }
+    }
+
+    suspend fun setSurfaceStyle(style: AppSurfaceStyle) {
+        context.telemetryDataStore.edit { it[Keys.SURFACE_STYLE] = style.name }
+    }
+
+    suspend fun setAmoledPureBlack(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.AMOLED_PURE_BLACK] = enabled }
+    }
+
+    suspend fun setAppFontScale(scale: Float) {
+        context.telemetryDataStore.edit { it[Keys.APP_FONT_SCALE] = scale.coerceIn(0.75f, 1.35f) }
+    }
+
+    suspend fun setNotificationFontSizeSp(sizeSp: Int) {
+        context.telemetryDataStore.edit { it[Keys.NOTIFICATION_FONT_SIZE_SP] = sizeSp.coerceIn(10, 20) }
     }
 
     suspend fun setKeepAliveBackground(enabled: Boolean) {

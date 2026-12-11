@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,13 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatterySaver
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Terminal
@@ -40,248 +36,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.AppAccentPreset
-import com.example.data.AppFontType
-import com.example.data.AppThemeMode
 import com.example.data.TelemetrySettings
 import com.example.telemetry.BatterySnapshot
-import com.example.ui.components.FormatUtils
 import com.example.ui.components.SectionHeader
-import com.example.ui.components.SegmentedPillBar
 import com.example.ui.components.StatusPillBadge
 import com.example.ui.components.TelemetryCard
-import com.example.ui.theme.InterFamily
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTelemetryColors
-import com.example.ui.theme.SpaceGroteskFamily
-import com.example.ui.theme.accentSwatchColor
-import com.example.ui.theme.isThemeDark
-import java.util.Locale
 
-@Composable
-fun ThemeCustomizationCard(
-    settings: TelemetrySettings,
-    onSelectThemeMode: (AppThemeMode) -> Unit,
-    onSelectAccentPreset: (AppAccentPreset) -> Unit,
-    onSelectFontType: (AppFontType) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val sem = LocalTelemetryColors.current
-    val darkTheme = isThemeDark(settings.themeMode)
-    val themeModes = AppThemeMode.entries
-    val selectedThemeIdx = themeModes.indexOf(settings.themeMode).coerceAtLeast(0)
-    val themeSubtitle = when (settings.themeMode) {
-        AppThemeMode.SYSTEM -> "Follows your device display setting"
-        AppThemeMode.LIGHT -> "Clean daylight appearance"
-        AppThemeMode.DARK -> "True AMOLED black appearance"
-    }
-
-    TelemetryCard(modifier = modifier) {
-        SectionHeader(
-            title = "Theme Settings",
-            subtitle = themeSubtitle,
-            icon = Icons.Filled.Palette,
-            accentColor = sem.pillAccent
-        )
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // 1. Theme Mode Selector
-        SegmentedPillBar(
-            options = listOf("Follow system", "Light", "Dark"),
-            selectedIndex = selectedThemeIdx,
-            onSelect = { idx ->
-                themeModes.getOrNull(idx)?.let { onSelectThemeMode(it) }
-            },
-            testTagPrefix = "theme_mode"
-        )
-
-        Spacer(modifier = Modifier.height(18.dp))
-        HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // 2. Accent Color Picker
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Accent color",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = settings.accentPreset.label,
-                style = MaterialTheme.typography.labelMedium,
-                color = sem.pillAccent
-            )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AppAccentPreset.entries.forEach { preset ->
-                val swatchColor = accentSwatchColor(preset, darkTheme)
-                val isSelected = settings.accentPreset == preset
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onSelectAccentPreset(preset) }
-                        .padding(vertical = 4.dp, horizontal = 2.dp)
-                        .semantics { contentDescription = "Accent color ${preset.label}" }
-                        .testTag("accent_color_${preset.name.lowercase()}")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .then(
-                                if (isSelected) {
-                                    Modifier.border(2.dp, swatchColor, CircleShape)
-                                } else {
-                                    Modifier
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(swatchColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = "Selected",
-                                    tint = sem.onPillAccent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = preset.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-        HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // 3. Font Type Picker (2x2 preview cards rendered in each font)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Font type",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = settings.fontType.label,
-                style = MaterialTheme.typography.labelMedium,
-                color = sem.pillAccent
-            )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-
-        val fontRows = AppFontType.entries.chunked(2)
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            fontRows.forEach { pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    pair.forEach { font ->
-                        val isSelected = settings.fontType == font
-                        val previewFamily = when (font) {
-                            AppFontType.GEOMETRIC -> SpaceGroteskFamily
-                            AppFontType.CLEAN -> InterFamily
-                            AppFontType.TECHNICAL -> JetBrainsMonoFamily
-                            AppFontType.SYSTEM -> FontFamily.Default
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isSelected) sem.pillAccent.copy(alpha = 0.14f) else sem.surfaceElevated,
-                            border = BorderStroke(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) sem.pillAccent else sem.border.copy(alpha = 0.6f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable { onSelectFontType(font) }
-                                .testTag("font_type_${font.name.lowercase()}")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Aa 84%",
-                                        style = MaterialTheme.typography.titleMedium.copy(
-                                            fontFamily = previewFamily,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = if (isSelected) sem.pillAccent else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    if (isSelected) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Check,
-                                            contentDescription = "Selected font",
-                                            tint = sem.pillAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = font.label,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = previewFamily),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = font.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 fun BackgroundProtectionCard(

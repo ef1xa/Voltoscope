@@ -2,6 +2,7 @@
     <string name="app_name">VoltScope</string>
     <string name="nav_live">Overview</string>
     <string name="nav_apps">Apps</string>
+    <string name="nav_health">Health</string>
     <string name="nav_charts">Analytics</string>
     <string name="nav_kernel">System</string>
 

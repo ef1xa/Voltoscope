@@ -23,10 +23,18 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
-import android.widget.RemoteViews
+import android.text.SpannableString
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.StyleSpan
+import android.text.style.TabStopSpan
+import android.util.TypedValue
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
+import kotlin.math.roundToInt
 import com.example.MainActivity
 import com.example.R
 import com.example.data.TelemetryRepository
@@ -80,6 +88,9 @@ class BatteryMonitorService : Service() {
     @Volatile
     private var pendingScreenWakeRefresh: Boolean = false
 
+    @Volatile
+    private var pendingPowerEventSample: Boolean = false
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -90,6 +101,16 @@ class BatteryMonitorService : Service() {
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
                     pendingScreenWakeRefresh = true
+                    wakeSignal.trySend(Unit)
+                }
+                Intent.ACTION_POWER_CONNECTED -> {
+                    AppLogger.info("Session", "Power connected broadcast — capturing session transition")
+                    pendingPowerEventSample = true
+                    wakeSignal.trySend(Unit)
+                }
+                Intent.ACTION_POWER_DISCONNECTED -> {
+                    AppLogger.info("Session", "Power disconnected broadcast — starting automatic discharge session")
+                    pendingPowerEventSample = true
                     wakeSignal.trySend(Unit)
                 }
             }
@@ -105,6 +126,8 @@ class BatteryMonitorService : Service() {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
         ContextCompat.registerReceiver(this, screenStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
@@ -132,8 +155,7 @@ class BatteryMonitorService : Service() {
         val notification = buildNotification(
             context = this,
             snapshot = snap,
-            settings = settings,
-            includeStopAction = true
+            settings = settings
         )
         lastNotificationPostedMs = System.currentTimeMillis()
 
@@ -173,6 +195,8 @@ class BatteryMonitorService : Service() {
                 val screenOn = isScreenInteractive
                 val forceWakeRefresh = pendingScreenWakeRefresh
                 if (forceWakeRefresh) pendingScreenWakeRefresh = false
+                val forcePowerSample = pendingPowerEventSample
+                if (forcePowerSample) pendingPowerEventSample = false
 
                 // Pause all root `su` calls when screen is off to keep idle drain near zero
                 if (screenOn && !rootInfo.isGranted && settings.preferRootProbes && now - lastRootRecheckMs >= 30_000L) {
@@ -186,7 +210,7 @@ class BatteryMonitorService : Service() {
                 val externalSnap = lastUiSnapshot
                 val externalFresh = externalSnap != null && (now - externalSnap.timestampMs) < 6_000L
 
-                val effectiveSnapshot = if (externalFresh && externalSnap != null && !forceWakeRefresh) {
+                val effectiveSnapshot = if (externalFresh && externalSnap != null && !forceWakeRefresh && !forcePowerSample) {
                     externalSnap
                 } else {
                     runCatching {
@@ -201,18 +225,17 @@ class BatteryMonitorService : Service() {
 
                 if (effectiveSnapshot != null) {
                     lastSnapshot = effectiveSnapshot
-                    // Skip notification redraws while screen is off; refresh immediately on wake or configured interval
-                    if (screenOn) {
+                    // Skip routine redraws while screen is off; refresh immediately on wake, power event, or interval
+                    if (screenOn || forcePowerSample) {
                         val refreshMs = settings.notificationUpdateIntervalMs.coerceAtLeast(5_000L)
-                        if (forceWakeRefresh || (now - lastNotificationPostedMs) >= refreshMs) {
+                        if (forceWakeRefresh || forcePowerSample || (now - lastNotificationPostedMs) >= refreshMs) {
                             lastNotificationPostedMs = now
                             nm.notify(
                                 NOTIFICATION_ID,
                                 buildNotification(
                                     context = this@BatteryMonitorService,
                                     snapshot = effectiveSnapshot,
-                                    settings = settings,
-                                    includeStopAction = true
+                                    settings = settings
                                 )
                             )
                         }
@@ -241,9 +264,12 @@ class BatteryMonitorService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        // Silent IMPORTANCE_DEFAULT channel keeps the icon visible in status bar & lockscreen without sound/vibration
-        private const val CHANNEL_ID = "voltscope_pinned_status_channel"
+        // Silent IMPORTANCE_HIGH channel ensures automatic lockscreen expansion without sound or vibration
+        private const val LEGACY_CHANNEL_ID = "voltscope_pinned_status_channel"
+        private const val CHANNEL_ID = "voltscope_live_status_v2"
         private const val NOTIFICATION_ID = 4109
+        // Constant message timestamp prevents Android from re-animating MessagingStyle on in-place updates
+        private const val FIXED_MSG_TIMESTAMP = 1_700_000_000_000L
         const val ACTION_STOP = "com.example.service.ACTION_STOP_MONITOR"
         const val ACTION_REPOST_NOTIFICATION = "com.example.service.ACTION_REPOST_NOTIFICATION"
 
@@ -293,10 +319,12 @@ class BatteryMonitorService : Service() {
 
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
                 val channel = NotificationChannel(
                     CHANNEL_ID,
                     context.getString(R.string.monitor_channel_name),
-                    NotificationManager.IMPORTANCE_DEFAULT
+                    NotificationManager.IMPORTANCE_HIGH
                 ).apply {
                     description = context.getString(R.string.monitor_channel_desc)
                     setSound(null, null)
@@ -305,7 +333,6 @@ class BatteryMonitorService : Service() {
                     setShowBadge(false)
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.createNotificationChannel(channel)
             }
         }
@@ -350,8 +377,7 @@ class BatteryMonitorService : Service() {
                 buildNotification(
                     context = context,
                     snapshot = snapshot,
-                    settings = settings,
-                    includeStopAction = true
+                    settings = settings
                 )
             )
         }
@@ -501,8 +527,9 @@ class BatteryMonitorService : Service() {
         }
 
         /**
-         * Renders a full-color SoC battery badge (green at 100% -> amber -> red at 0%)
-         * with the percentage left number next to the battery icon.
+         * Renders a full-color circular SoC battery badge (green at 100% -> amber -> red at 0%)
+         * with the percentage left number next to the battery icon, cleanly framed inside a circle
+         * so Android / One UI MessagingStyle avatars never clip the border or digits.
          */
         fun createLargeSocBitmap(levelPercent: Int, isCharging: Boolean): Bitmap {
             val level = levelPercent.coerceIn(0, 100)
@@ -510,20 +537,21 @@ class BatteryMonitorService : Service() {
             val size = 128
             val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
+            val center = size / 2f
 
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(242, 18, 22, 30)
+                color = Color.argb(255, 18, 22, 30)
                 style = Paint.Style.FILL
             }
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = socColor
                 style = Paint.Style.STROKE
-                strokeWidth = 4.5f
+                strokeWidth = 5.5f
             }
-            canvas.drawRoundRect(RectF(4f, 4f, size - 4f, size - 4f), 28f, 28f, bgPaint)
-            canvas.drawRoundRect(RectF(4f, 4f, size - 4f, size - 4f), 28f, 28f, borderPaint)
+            canvas.drawCircle(center, center, 61f, bgPaint)
+            canvas.drawCircle(center, center, 58f, borderPaint)
 
-            // Left: Color-coded vertical battery gauge
+            // Left: Color-coded vertical battery gauge safely inside the circular mask
             val capPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = socColor
                 style = Paint.Style.FILL
@@ -531,31 +559,31 @@ class BatteryMonitorService : Service() {
             val bodyStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = socColor
                 style = Paint.Style.STROKE
-                strokeWidth = 4f
+                strokeWidth = 3.8f
             }
-            canvas.drawRoundRect(RectF(28f, 22f, 42f, 29f), 2f, 2f, capPaint)
-            canvas.drawRoundRect(RectF(18f, 30f, 52f, 104f), 7f, 7f, bodyStroke)
+            canvas.drawRoundRect(RectF(31f, 27f, 43f, 33f), 2f, 2f, capPaint)
+            canvas.drawRoundRect(RectF(23f, 34f, 51f, 95f), 6f, 6f, bodyStroke)
 
-            val fillTop = 35f
-            val fillBottom = 99f
+            val fillTop = 39f
+            val fillBottom = 90f
             val fillHeight = (fillBottom - fillTop) * (level / 100f)
             if (fillHeight > 1f) {
                 canvas.drawRoundRect(
-                    RectF(23f, fillBottom - fillHeight, 47f, fillBottom),
-                    4f,
-                    4f,
+                    RectF(28f, fillBottom - fillHeight, 46f, fillBottom),
+                    3.5f,
+                    3.5f,
                     capPaint
                 )
             }
 
             if (isCharging) {
                 val bolt = Path().apply {
-                    moveTo(37f, 48f)
-                    lineTo(27f, 67f)
-                    lineTo(35f, 67f)
-                    lineTo(32f, 84f)
-                    lineTo(44f, 61f)
-                    lineTo(35f, 61f)
+                    moveTo(39f, 47f)
+                    lineTo(30f, 65f)
+                    lineTo(37f, 65f)
+                    lineTo(34f, 82f)
+                    lineTo(44f, 60f)
+                    lineTo(37f, 60f)
                     close()
                 }
                 val boltPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -570,29 +598,161 @@ class BatteryMonitorService : Service() {
                 color = Color.WHITE
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
-                textSize = if (level >= 100) 32f else 38f
+                textSize = if (level >= 100) 28f else 35f
                 if (level >= 100) textScaleX = 0.88f
             }
             val numFm = numberPaint.fontMetrics
-            val numY = 62f - (numFm.ascent + numFm.descent) / 2f
-            canvas.drawText("$level", 87f, numY, numberPaint)
+            val numY = 59f - (numFm.ascent + numFm.descent) / 2f
+            canvas.drawText("$level", 80f, numY, numberPaint)
 
             val pctPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = socColor
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
-                textSize = 18f
+                textSize = 15.5f
             }
-            canvas.drawText("% left", 87f, 94f, pctPaint)
+            canvas.drawText("% left", 80f, 86f, pctPaint)
 
             return bitmap
+        }
+
+        fun spToPx(context: Context, sp: Float): Int =
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP,
+                sp,
+                context.resources.displayMetrics
+            ).roundToInt().coerceAtLeast(12)
+
+        fun buildStyledNotificationText(
+            context: Context,
+            text: String,
+            sizeSp: Float,
+            bold: Boolean = false
+        ): CharSequence {
+            val span = SpannableString(text)
+            span.setSpan(
+                AbsoluteSizeSpan(spToPx(context, sizeSp), false),
+                0,
+                text.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            if (bold) {
+                span.setSpan(
+                    StyleSpan(Typeface.BOLD),
+                    0,
+                    text.length,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+            }
+            return span
+        }
+
+        private fun buildScreenWideTelemetryBody(
+            context: Context,
+            display: NotificationMetricsDisplay,
+            fontSizeSp: Int
+        ): CharSequence {
+            val dm = context.resources.displayMetrics
+            val bodyPx = spToPx(context, fontSizeSp.toFloat())
+            val availableWidthPx = (dm.widthPixels - (112f * dm.density))
+                .roundToInt()
+                .coerceAtLeast((210f * dm.density).roundToInt())
+            val useTabular = fontSizeSp <= 15
+
+            val sb = SpannableStringBuilder()
+
+            fun appendRow(
+                label: String,
+                col1: String,
+                col2: String,
+                col3: String,
+                addNewline: Boolean
+            ) {
+                val lineStart = sb.length
+                if (useTabular) {
+                    sb.append(label)
+                    sb.setSpan(
+                        StyleSpan(Typeface.BOLD),
+                        lineStart,
+                        sb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    sb.append('\t').append(col1)
+                        .append('\t').append(col2)
+                        .append('\t').append(col3)
+                    val lineEnd = sb.length
+                    sb.setSpan(
+                        TabStopSpan.Standard((availableWidthPx * 0.34f).roundToInt()),
+                        lineStart,
+                        lineEnd,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    sb.setSpan(
+                        TabStopSpan.Standard((availableWidthPx * 0.58f).roundToInt()),
+                        lineStart,
+                        lineEnd,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    sb.setSpan(
+                        TabStopSpan.Standard((availableWidthPx * 0.78f).roundToInt()),
+                        lineStart,
+                        lineEnd,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                } else {
+                    sb.append(label)
+                    sb.setSpan(
+                        StyleSpan(Typeface.BOLD),
+                        lineStart,
+                        sb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    sb.append(": ").append(col1)
+                        .append(" · ").append(col2)
+                        .append(" · ").append(col3)
+                }
+                if (addNewline) sb.append('\n')
+            }
+
+            // Row 2: Active %/h and Idle %/h spread across full width
+            val ratesStart = sb.length
+            if (useTabular) {
+                val activeStr = display.rowRates.substringBefore("·").trim()
+                val idleStr = display.rowRates.substringAfter("·", "").trim()
+                sb.append(activeStr)
+                if (idleStr.isNotEmpty()) {
+                    sb.append('\t').append(idleStr)
+                    sb.setSpan(
+                        TabStopSpan.Standard((availableWidthPx * 0.50f).roundToInt()),
+                        ratesStart,
+                        sb.length,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+            } else {
+                sb.append(display.rowRates)
+            }
+            sb.append('\n')
+
+            // Rows 3–6: Screen on, Screen off, Deep sleep, Awake
+            appendRow("Screen on", display.screenOnTime, display.screenOnPct, display.screenOnMah, true)
+            appendRow("Screen off", display.screenOffTime, display.screenOffPct, display.screenOffMah, true)
+            appendRow("Deep sleep", display.deepSleepTime, display.deepSleepPct, display.deepSleepMah, true)
+            appendRow("Awake", display.awakeTime, display.awakePct, display.awakeMah, false)
+
+            sb.setSpan(
+                AbsoluteSizeSpan(bodyPx, false),
+                0,
+                sb.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+            return sb
         }
 
         private fun buildNotification(
             context: Context,
             snapshot: BatterySnapshot,
-            settings: TelemetrySettings,
-            includeStopAction: Boolean
+            settings: TelemetrySettings
         ): Notification {
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -627,28 +787,38 @@ class BatteryMonitorService : Service() {
             val socColor = socColorForLevel(snapshot.levelPercent)
             val socBadgeBitmap = createLargeSocBitmap(snapshot.levelPercent, snapshot.isCharging)
             val display = formatMetricsDisplay(snapshot, settings)
+            val notifFontSp = settings.notificationFontSizeSp.coerceIn(10, 20)
 
-            fun populateAllRows(layoutResId: Int): RemoteViews =
-                RemoteViews(context.packageName, layoutResId).apply {
-                    setImageViewBitmap(R.id.notif_soc_badge, socBadgeBitmap)
-                    setTextViewText(R.id.notif_row_now, display.rowNow)
-                    setTextViewText(R.id.notif_row_rates, display.rowRates)
-                    setTextViewText(R.id.notif_screen_on_time, display.screenOnTime)
-                    setTextViewText(R.id.notif_screen_on_pct, display.screenOnPct)
-                    setTextViewText(R.id.notif_screen_on_mah, display.screenOnMah)
-                    setTextViewText(R.id.notif_screen_off_time, display.screenOffTime)
-                    setTextViewText(R.id.notif_screen_off_pct, display.screenOffPct)
-                    setTextViewText(R.id.notif_screen_off_mah, display.screenOffMah)
-                    setTextViewText(R.id.notif_deep_sleep_time, display.deepSleepTime)
-                    setTextViewText(R.id.notif_deep_sleep_pct, display.deepSleepPct)
-                    setTextViewText(R.id.notif_deep_sleep_mah, display.deepSleepMah)
-                    setTextViewText(R.id.notif_awake_time, display.awakeTime)
-                    setTextViewText(R.id.notif_awake_pct, display.awakePct)
-                    setTextViewText(R.id.notif_awake_mah, display.awakeMah)
-                }
+            val styledTitle = buildStyledNotificationText(
+                context = context,
+                text = display.contentTitle,
+                sizeSp = (notifFontSp + 0.5f).coerceAtMost(21f),
+                bold = true
+            )
+            val styledBody = buildScreenWideTelemetryBody(
+                context = context,
+                display = display,
+                fontSizeSp = notifFontSp
+            )
 
-            val compactAllRowsViews = populateAllRows(R.layout.notification_battery_collapsed)
-            val expandedAllRowsViews = populateAllRows(R.layout.notification_battery_expanded)
+            // Distinct local user vs battery sensor sender ensures Android renders full-width incoming
+            // MessagingStyle layout with ONLY our dynamic circular SoC icon (no VoltScope launcher icon).
+            val localDeviceUser = Person.Builder()
+                .setKey("voltscope_device_owner")
+                .setName("Device")
+                .build()
+
+            val batteryPerson = Person.Builder()
+                .setKey("voltscope_battery_live_sensor")
+                .setName(styledTitle)
+                .setIcon(IconCompat.createWithBitmap(socBadgeBitmap))
+                .setImportant(true)
+                .build()
+
+            val messagingStyle = NotificationCompat.MessagingStyle(localDeviceUser)
+                .setGroupConversation(false)
+                .setConversationTitle(null)
+                .addMessage(styledBody, FIXED_MSG_TIMESTAMP, batteryPerson)
 
             val lockscreenVisibility = if (settings.lockscreenNotificationEnabled) {
                 NotificationCompat.VISIBILITY_PUBLIC
@@ -656,22 +826,20 @@ class BatteryMonitorService : Service() {
                 NotificationCompat.VISIBILITY_SECRET
             }
 
-            // Undecorated custom RemoteViews removes the original VoltScope launcher icon
-            // from the notification shade/lockscreen and keeps all 6 rows expanded at all times.
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
                 .setColor(socColor)
-                .setCustomContentView(compactAllRowsViews)
-                .setCustomBigContentView(expandedAllRowsViews)
-                .setCustomHeadsUpContentView(compactAllRowsViews)
+                .setContentTitle(styledTitle)
+                .setContentText(buildStyledNotificationText(context, display.rowRates, notifFontSp.toFloat()))
+                .setStyle(messagingStyle)
+                .setSortKey("0000")
                 .setOngoing(true)
                 .setAutoCancel(false)
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
                 .setShowWhen(false)
-                .setCategory(NotificationCompat.CATEGORY_STATUS)
                 .setVisibility(lockscreenVisibility)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(openPending)
                 .setDeleteIntent(repostPending)
