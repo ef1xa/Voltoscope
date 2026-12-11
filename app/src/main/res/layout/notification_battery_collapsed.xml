@@ -1,67 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
-<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/notif_card_root"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/bg_notif_card_fill">
-
-    <LinearLayout
-        android:id="@+id/notif_card_content"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="14dp"
-        android:paddingTop="10dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="10dp">
-
-        <ImageView
-            android:id="@+id/notif_soc_pill_img"
-            android:layout_width="60dp"
-            android:layout_height="34dp"
-            android:contentDescription="@null"
-            android:scaleType="fitCenter" />
-
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
-
-            <TextView
-                android:id="@+id/notif_row_now"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#F4F6FB"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/notif_row_rates"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#8C92A4" />
-        </LinearLayout>
-    </LinearLayout>
+    android:background="@drawable/bg_notif_card_high"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="10dp">
 
     <ImageView
-        android:id="@+id/notif_card_border"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_alignStart="@id/notif_card_content"
-        android:layout_alignTop="@id/notif_card_content"
-        android:layout_alignEnd="@id/notif_card_content"
-        android:layout_alignBottom="@id/notif_card_content"
+        android:id="@+id/notif_soc_pill_img"
+        android:layout_width="58dp"
+        android:layout_height="34dp"
         android:contentDescription="@null"
-        android:scaleType="fitXY"
-        android:src="@drawable/bg_notif_card_stroke" />
-</RelativeLayout>
+        android:scaleType="fitCenter" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/notif_row_now"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/notif_row_rates"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#8C92A4" />
+    </LinearLayout>
+</LinearLayout>

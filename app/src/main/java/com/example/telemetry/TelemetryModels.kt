@@ -163,6 +163,53 @@ enum class SessionFilterMode(val label: String) {
     DISCHARGING("Discharging")
 }
 
+data class ChargingControlState(
+    val isSupported: Boolean = false,
+    val activeNodePath: String = "",
+    val activeNodeLabel: String = "",
+    val isBypassNode: Boolean = false,
+    val isChargingPaused: Boolean = false,
+    val pauseReason: String = "",
+    val lastUpdatedMs: Long = 0L
+)
+
+data class ChargerProtocolInfo(
+    val protocolName: String = "Not Connected",
+    val usbTypeRaw: String = "",
+    val isFastCharging: Boolean = false,
+    val negotiatedMaxVoltageMv: Int = 0,
+    val negotiatedMaxCurrentMa: Int = 0,
+    val negotiatedMaxWatts: Double = 0.0,
+    val inputVoltageMv: Int = 0,
+    val inputCurrentMa: Int = 0,
+    val chargeTypeLabel: String = ""
+)
+
+data class AwakeBlameItem(
+    val id: String,
+    val packageName: String?,
+    val title: String,
+    val category: String, // "App" or "Kernel"
+    val detail: String,
+    val durationMs: Long,
+    val wakeupCount: Int,
+    val isActiveNow: Boolean,
+    val canControlViaRoot: Boolean
+)
+
+data class CycleDrainSummary(
+    val dischargeCycleCount: Int = 0,
+    val chargeCycleCount: Int = 0,
+    val avgActiveDrainPercentPerHr: Double = 0.0,
+    val avgIdleDrainPercentPerHr: Double = 0.0,
+    val avgDeepSleepRatioPercent: Double = 0.0,
+    val avgChargeRatePercentPerHr: Double = 0.0,
+    val avgPeakChargeWatts: Double = 0.0,
+    val totalScreenOnMs: Long = 0L,
+    val totalScreenOffMs: Long = 0L,
+    val statusLabel: String = "Collecting cycles"
+)
+
 data class KernelSnapshot(
     val sysfsNodes: List<SysfsNode> = emptyList(),
     val wakeupSources: List<KernelWakeupSource> = emptyList(),
@@ -170,6 +217,7 @@ data class KernelSnapshot(
     val alarmWakeups: List<AlarmWakeupStat> = emptyList(),
     val cpuCores: List<CpuCoreInfo> = emptyList(),
     val thermalZones: List<ThermalZoneInfo> = emptyList(),
+    val chargerProtocol: ChargerProtocolInfo = ChargerProtocolInfo(),
     val avgCpuMhz: Int = 0,
     val activeKernelWakelockCount: Int = 0,
     val activeUserspaceWakelockCount: Int = 0,

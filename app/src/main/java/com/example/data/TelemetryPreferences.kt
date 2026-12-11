@@ -113,7 +113,13 @@ data class TelemetrySettings(
     val highDrainThresholdMa: Double = 1200.0,
     val chargeTargetEnabled: Boolean = false,
     val chargeTargetPercent: Int = 80,
-    val appLoggerEnabled: Boolean = true
+    val rootChargeLimitEnabled: Boolean = false,
+    val rootChargeLimitPercent: Int = 80,
+    val rootThermalChargePauseEnabled: Boolean = true,
+    val rootThermalPauseTempC: Double = 42.0,
+    val manualChargePause: Boolean = false,
+    val appLoggerEnabled: Boolean = true,
+    val lastUnpluggedAtMs: Long = 0L
 )
 
 class TelemetryPreferences(private val context: Context) {
@@ -143,7 +149,13 @@ class TelemetryPreferences(private val context: Context) {
         val HIGH_DRAIN_THRESHOLD_MA = doublePreferencesKey("high_drain_threshold_ma")
         val CHARGE_TARGET_ENABLED = booleanPreferencesKey("charge_target_enabled")
         val CHARGE_TARGET_PERCENT = intPreferencesKey("charge_target_percent")
+        val ROOT_CHARGE_LIMIT_ENABLED = booleanPreferencesKey("root_charge_limit_enabled")
+        val ROOT_CHARGE_LIMIT_PERCENT = intPreferencesKey("root_charge_limit_percent")
+        val ROOT_THERMAL_CHARGE_PAUSE_ENABLED = booleanPreferencesKey("root_thermal_charge_pause_enabled")
+        val ROOT_THERMAL_PAUSE_TEMP_C = doublePreferencesKey("root_thermal_pause_temp_c")
+        val MANUAL_CHARGE_PAUSE = booleanPreferencesKey("manual_charge_pause")
         val APP_LOGGER_ENABLED = booleanPreferencesKey("app_logger_enabled")
+        val LAST_UNPLUGGED_AT_MS = longPreferencesKey("last_unplugged_at_ms")
     }
 
     val settingsFlow: Flow<TelemetrySettings> = context.telemetryDataStore.data.map { prefs ->
@@ -172,7 +184,13 @@ class TelemetryPreferences(private val context: Context) {
             highDrainThresholdMa = prefs[Keys.HIGH_DRAIN_THRESHOLD_MA] ?: 1200.0,
             chargeTargetEnabled = prefs[Keys.CHARGE_TARGET_ENABLED] ?: false,
             chargeTargetPercent = prefs[Keys.CHARGE_TARGET_PERCENT] ?: 80,
-            appLoggerEnabled = prefs[Keys.APP_LOGGER_ENABLED] ?: true
+            rootChargeLimitEnabled = prefs[Keys.ROOT_CHARGE_LIMIT_ENABLED] ?: false,
+            rootChargeLimitPercent = (prefs[Keys.ROOT_CHARGE_LIMIT_PERCENT] ?: 80).coerceIn(50, 95),
+            rootThermalChargePauseEnabled = prefs[Keys.ROOT_THERMAL_CHARGE_PAUSE_ENABLED] ?: true,
+            rootThermalPauseTempC = (prefs[Keys.ROOT_THERMAL_PAUSE_TEMP_C] ?: 42.0).coerceIn(36.0, 48.0),
+            manualChargePause = prefs[Keys.MANUAL_CHARGE_PAUSE] ?: false,
+            appLoggerEnabled = prefs[Keys.APP_LOGGER_ENABLED] ?: true,
+            lastUnpluggedAtMs = prefs[Keys.LAST_UNPLUGGED_AT_MS] ?: 0L
         )
     }
 
@@ -272,7 +290,31 @@ class TelemetryPreferences(private val context: Context) {
         context.telemetryDataStore.edit { it[Keys.CHARGE_TARGET_PERCENT] = percent.coerceIn(50, 100) }
     }
 
+    suspend fun setRootChargeLimitEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.ROOT_CHARGE_LIMIT_ENABLED] = enabled }
+    }
+
+    suspend fun setRootChargeLimitPercent(percent: Int) {
+        context.telemetryDataStore.edit { it[Keys.ROOT_CHARGE_LIMIT_PERCENT] = percent.coerceIn(50, 95) }
+    }
+
+    suspend fun setRootThermalChargePauseEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.ROOT_THERMAL_CHARGE_PAUSE_ENABLED] = enabled }
+    }
+
+    suspend fun setRootThermalPauseTempC(tempC: Double) {
+        context.telemetryDataStore.edit { it[Keys.ROOT_THERMAL_PAUSE_TEMP_C] = tempC.coerceIn(36.0, 48.0) }
+    }
+
+    suspend fun setManualChargePause(paused: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.MANUAL_CHARGE_PAUSE] = paused }
+    }
+
     suspend fun setAppLoggerEnabled(enabled: Boolean) {
         context.telemetryDataStore.edit { it[Keys.APP_LOGGER_ENABLED] = enabled }
+    }
+
+    suspend fun setLastUnpluggedAtMs(timestampMs: Long) {
+        context.telemetryDataStore.edit { it[Keys.LAST_UNPLUGGED_AT_MS] = timestampMs }
     }
 }

@@ -36,6 +36,7 @@ class KernelProbe(
         val rootTimes = if (useRoot) readRootBatteryTimeStats() else null
         val cpuCores = readCpuCores(useRoot)
         val thermalZones = readThermalZones(useRoot)
+        val chargerProtocol = readChargerProtocol(useRoot, sysfsNodes)
 
         val onlineCores = cpuCores.filter { it.online && it.curFreqMhz > 0 }
         val avgCpuMhz = if (onlineCores.isNotEmpty()) {
@@ -58,6 +59,7 @@ class KernelProbe(
             alarmWakeups = alarmWakeups,
             cpuCores = cpuCores,
             thermalZones = thermalZones,
+            chargerProtocol = chargerProtocol,
             avgCpuMhz = avgCpuMhz,
             activeKernelWakelockCount = activeKernelCount,
             activeUserspaceWakelockCount = activeUserspaceWakelocks.size,
@@ -540,9 +542,40 @@ class KernelProbe(
 
     private suspend fun readThermalZones(useRoot: Boolean): List<ThermalZoneInfo> {
         val zones = mutableListOf<ThermalZoneInfo>()
+        val seenKeys = mutableSetOf<String>()
+
+        fun addZone(zoneId: String, typeLabel: String, tempC: Double) {
+            if (!tempC.isFinite() || tempC !in 10.0..95.0) return
+            val key = typeLabel.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+            if (key.isNotBlank() && seenKeys.add(key)) {
+                zones += ThermalZoneInfo(zone = zoneId, type = typeLabel, tempC = tempC)
+            }
+        }
+
+        // 1. Always include verified Android BatteryManager thermistor first (matches Overview to 0.1°C)
+        val batteryIntent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val rawTempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+        if (rawTempTenths != null && rawTempTenths != Int.MIN_VALUE) {
+            val batteryTempC = rawTempTenths / 10.0
+            if (batteryTempC in 10.0..95.0) {
+                addZone("battery_bm", "Battery Thermistor", batteryTempC)
+            }
+        }
 
         if (useRoot) {
-            // 1. Zero-fork POSIX shell scan of /sys/class/thermal & /sys/class/hwmon
+            // 2. Priority: Calibrated Android Thermal HAL (`dumpsys thermalservice`)
+            //    Values are already in degrees Celsius and calibrated by vendor Thermal HAL.
+            val halZones = readThermalServiceHalRoot()
+            halZones.forEach { hz ->
+                // Skip duplicate generic "battery" if BatteryManager thermistor already matches
+                val norm = hz.type.lowercase(Locale.US)
+                if (norm == "battery" || norm == "battery (battery)") return@forEach
+                addZone(hz.zone, hz.type, hz.tempC)
+            }
+
+            // 3. Verified Linux kernel sysfs thermal zones & hwmon (strict millidegree parsing + non-temp filtering)
             val script = """
                 for z in /sys/class/thermal/thermal_zone*; do
                   [ -r "${'$'}z/temp" ] || continue
@@ -571,115 +604,173 @@ class KernelProbe(
                 res.stdout.lineSequence().forEach { line ->
                     val p = line.split("|")
                     if (p.size >= 3) {
+                        val zoneName = p[0].trim()
+                        val rawType = p[1].trim().ifBlank { zoneName }
                         val raw = p[2].trim().toDoubleOrNull() ?: return@forEach
-                        val tempC = normalizeThermalTemp(raw)
-                        if (tempC in 5.0..115.0) {
-                            zones += ThermalZoneInfo(
-                                zone = p[0].trim(),
-                                type = p[1].trim().ifBlank { p[0].trim() },
-                                tempC = tempC
-                            )
+                        if (isNonTemperatureSensorName(rawType)) return@forEach
+                        val tempC = parseSysfsTemperatureC(rawType, raw) ?: return@forEach
+                        if (rawType.equals("battery", ignoreCase = true) ||
+                            rawType.equals("bms", ignoreCase = true)
+                        ) {
+                            return@forEach
                         }
-                    }
-                }
-            }
-
-            // 2. Android Thermal HAL via `dumpsys thermalservice` (works even when sysfs is SELinux-restricted)
-            val halZones = readThermalServiceHalRoot()
-            if (halZones.isNotEmpty()) {
-                val existingTypes = zones.map { it.type.lowercase(Locale.US) }.toMutableSet()
-                halZones.forEach { hz ->
-                    if (existingTypes.add(hz.type.lowercase(Locale.US))) {
-                        zones += hz
+                        addZone(zoneName, formatThermalSensorName(rawType), tempC)
                     }
                 }
             }
         }
 
-        // 3. Direct non-root /sys/class/thermal fallback
-        if (zones.isEmpty()) {
+        // 4. Direct non-root /sys/class/thermal fallback (if running without root)
+        if (zones.size <= 1) {
             val thermalRoot = File("/sys/class/thermal")
             thermalRoot.listFiles()?.filter { it.name.startsWith("thermal_zone") }?.forEach { dir ->
-                val type = rootShell.readFileDirect("${dir.absolutePath}/type") ?: dir.name
-                val raw = rootShell.readFileDirect("${dir.absolutePath}/temp")?.toDoubleOrNull() ?: return@forEach
-                val tempC = normalizeThermalTemp(raw)
-                if (tempC in 5.0..115.0) {
-                    zones += ThermalZoneInfo(zone = dir.name, type = type, tempC = tempC)
-                }
-            }
-        }
-
-        // 4. Guaranteed battery thermistor fallback via Android BatteryManager broadcast
-        if (zones.isEmpty()) {
-            val batteryIntent = runCatching {
-                context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            }.getOrNull()
-            val rawTempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-            if (rawTempTenths != null && rawTempTenths != Int.MIN_VALUE) {
-                val batteryTempC = rawTempTenths / 10.0
-                if (batteryTempC in 5.0..115.0) {
-                    zones += ThermalZoneInfo(zone = "battery", type = "Battery Thermistor", tempC = batteryTempC)
-                }
+                val rawType = rootShell.readFileDirect("${dir.absolutePath}/type")?.trim() ?: dir.name
+                if (isNonTemperatureSensorName(rawType)) return@forEach
+                val raw = rootShell.readFileDirect("${dir.absolutePath}/temp")?.trim()?.toDoubleOrNull() ?: return@forEach
+                val tempC = parseSysfsTemperatureC(rawType, raw) ?: return@forEach
+                if (rawType.equals("battery", ignoreCase = true)) return@forEach
+                addZone(dir.name, formatThermalSensorName(rawType), tempC)
             }
         }
 
         return zones
-            .distinctBy { it.type.lowercase(Locale.US) }
             .sortedByDescending { it.tempC }
             .take(24)
     }
 
     /**
-     * Parses `su -c "dumpsys thermalservice"` for Android HAL thermal sensors
-     * (e.g. `Temperature{mValue=34.2, mType=2, mName=battery, mStatus=0}`).
+     * Parses `su -c "dumpsys thermalservice"` for live calibrated Android HAL temperatures.
+     * Strictly reads only live HAL temperature sections (not throttle thresholds or cooling devices)
+     * and excludes BCL voltage/current/percentage types (`mType=6, 7, 8`).
      */
     private suspend fun readThermalServiceHalRoot(): List<ThermalZoneInfo> {
         val res = rootShell.execSu("dumpsys thermalservice", timeoutMs = 4000L)
         if (res.stdout.isBlank()) return emptyList()
 
-        val tempRegex = Regex("""Temperature\{mValue=([-0-9.]+),\s*mType=(\d+),\s*mName=([^,}]+)""")
-        val results = mutableListOf<ThermalZoneInfo>()
-        var inHalSection = false
+        val tempRegex = Regex("""Temperature\{mValue=([-0-9.]+),\s*mType=(-?\d+),\s*mName=([^,}]+)""")
+        val halLiveResults = mutableListOf<ThermalZoneInfo>()
+        val cachedResults = mutableListOf<ThermalZoneInfo>()
+
+        var section = 0 // 0 = none/other, 1 = Current temperatures from HAL, 2 = Cached temperatures
 
         res.stdout.lineSequence().forEach { line ->
             val trimmed = line.trim()
-            if (trimmed.contains("Current temperatures from HAL", ignoreCase = true) ||
-                trimmed.contains("Cached temperatures", ignoreCase = true)
-            ) {
-                inHalSection = true
+            if (trimmed.isEmpty()) return@forEach
+
+            // Detect section boundaries so throttle thresholds / cooling devices are never parsed
+            if (!trimmed.startsWith("Temperature{") && trimmed.endsWith(":")) {
+                section = when {
+                    trimmed.contains("Current temperatures from HAL", ignoreCase = true) -> 1
+                    trimmed.contains("Cached temperatures", ignoreCase = true) -> 2
+                    else -> 0
+                }
+                return@forEach
             }
+
+            if (section == 0) return@forEach
             val match = tempRegex.find(trimmed) ?: return@forEach
-            val value = match.groupValues[1].toDoubleOrNull() ?: return@forEach
+            val rawValue = match.groupValues[1].toDoubleOrNull() ?: return@forEach
             val typeId = match.groupValues[2].toIntOrNull() ?: -1
             val rawName = match.groupValues[3].trim()
-            val tempC = normalizeThermalTemp(value)
-            if (tempC in 5.0..115.0 && rawName.isNotBlank()) {
-                val label = when {
-                    rawName.length > 2 -> rawName
-                    typeId == 0 -> "CPU ($rawName)"
-                    typeId == 1 -> "GPU ($rawName)"
-                    typeId == 2 -> "Battery ($rawName)"
-                    typeId == 3 -> "Skin ($rawName)"
-                    typeId == 4 -> "USB Port ($rawName)"
-                    typeId == 5 -> "Power Amp ($rawName)"
-                    else -> rawName
-                }
-                if (inHalSection || results.size < 32) {
-                    results += ThermalZoneInfo(
-                        zone = "hal_$rawName",
-                        type = label,
-                        tempC = tempC
-                    )
-                }
+
+            // Exclude BCL_VOLTAGE (6), BCL_CURRENT (7), BCL_PERCENTAGE (8) — not temperatures!
+            if (typeId in setOf(6, 7, 8)) return@forEach
+            if (rawName.isBlank() || isNonTemperatureSensorName(rawName)) return@forEach
+
+            // Thermal HAL reports degrees Celsius floats (guard against rare millidegree vendor HAL bugs)
+            val tempC = when {
+                !rawValue.isFinite() -> return@forEach
+                abs(rawValue) >= 10_000.0 -> rawValue / 1000.0
+                else -> rawValue
             }
+            // Reject sentinel constants (0.0, -273.15, 100.0, NaN) and out-of-range values
+            if (tempC !in 10.0..95.0) return@forEach
+
+            val typePrefix = when (typeId) {
+                0 -> "CPU"
+                1 -> "GPU"
+                2 -> "Battery"
+                3 -> "Skin"
+                4 -> "USB Port"
+                5 -> "Power Amp"
+                9 -> "NPU"
+                10 -> "TPU"
+                11 -> "Display"
+                12 -> "Modem"
+                13 -> "SoC"
+                14 -> "Wi-Fi"
+                15 -> "Camera"
+                16 -> "Flashlight"
+                17 -> "Speaker"
+                18 -> "Ambient"
+                else -> ""
+            }
+            val cleanName = formatThermalSensorName(rawName)
+            val label = when {
+                typePrefix.isBlank() -> cleanName
+                cleanName.contains(typePrefix, ignoreCase = true) -> cleanName
+                else -> "$typePrefix · $cleanName"
+            }
+            val info = ThermalZoneInfo(
+                zone = "hal_$rawName",
+                type = label,
+                tempC = tempC
+            )
+            if (section == 1) halLiveResults += info else cachedResults += info
         }
-        return results
+
+        return if (halLiveResults.isNotEmpty()) halLiveResults else cachedResults
     }
 
-    private fun normalizeThermalTemp(raw: Double): Double = when {
-        abs(raw) > 1000.0 -> raw / 1000.0
-        abs(raw) > 150.0 -> raw / 10.0
-        else -> raw
+    private fun isNonTemperatureSensorName(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        val blocked = listOf(
+            "bcl", "socd", "vbat", "ibat", "vph", "lvl", "lmh", "limit",
+            "power", "capacity", "voltage", "current", "alarm", "virtual",
+            "step", "dummy", "invalid", "test", "ocv", "percent", "pct",
+            "cdev", "cooling", "throttl", "mitig", "trip", "boost", "freq",
+            "bw", "ddr_bw", "adc", "ibatt", "vbatt", "pm8350b_bcl", "pmic_bcl"
+        )
+        return blocked.any { lower.contains(it) }
+    }
+
+    /**
+     * Strictly converts raw Linux sysfs thermal readings to °C:
+     * - Standard Linux thermal_zone & hwmon ABI is millidegrees Celsius (`10000..95000` -> `10.0..95.0°C`).
+     * - Decidegrees (`100..650` -> `10.0..65.0°C`) are ONLY accepted for battery/charger/PMIC zones,
+     *   never for arbitrary 0..1000 millidegree dummy zones (which previously showed up as 50°C–100°C).
+     */
+    private fun parseSysfsTemperatureC(zoneType: String, raw: Double): Double? {
+        if (!raw.isFinite() || raw <= 0.0) return null
+        val lower = zoneType.lowercase(Locale.US)
+        // Standard millidegrees Celsius (10.0°C to 95.0°C)
+        if (raw in 10_000.0..95_000.0) {
+            return raw / 1000.0
+        }
+        // Fuel-gauge / battery / charger decidegree zones (10.0°C to 65.0°C)
+        val isDecidegreeZone = lower.contains("batt") || lower.contains("bms") ||
+            lower.contains("chg") || lower.contains("charger") || lower.contains("usb")
+        if (isDecidegreeZone && raw in 100.0..650.0) {
+            return raw / 10.0
+        }
+        // Reject raw integers <= 1000 (usually 0°C–1°C inactive zones, percentages, or sentinel 100)
+        return null
+    }
+
+    private fun formatThermalSensorName(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("[-_]+"), " ")
+            .trim()
+        if (cleaned.isBlank()) return raw
+        return cleaned.split(" ").joinToString(" ") { token ->
+            val lower = token.lowercase(Locale.US)
+            when (lower) {
+                "cpu", "gpu", "soc", "npu", "tpu", "usb", "pmic", "ddr", "pa", "xo", "rf", "isp", "cam", "wifi", "wlan" ->
+                    lower.uppercase(Locale.US)
+                "therm", "usr", "tz" -> ""
+                else -> token.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+            }
+        }.replace(Regex("\\s+"), " ").trim().ifBlank { raw }
     }
 
     private fun formatSysfsValue(key: String, raw: String): String {
@@ -706,5 +797,162 @@ class KernelProbe(
             "resistance" -> String.format(Locale.US, "%.1f mΩ", num / 1000.0)
             else -> raw
         }
+    }
+
+    /**
+     * Reads charger protocol (USB-PD, PPS, QC, VOOC/SuperVOOC, Warp, AFC, Wireless, DCP, SDP)
+     * and negotiated max voltage/current/wattage from USB & charger power_supply sysfs nodes.
+     */
+    private suspend fun readChargerProtocol(
+        useRoot: Boolean,
+        sysfsNodes: List<SysfsNode>
+    ): ChargerProtocolInfo {
+        val batteryIntent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val pluggedInt = batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        if (pluggedInt == 0) {
+            return ChargerProtocolInfo(protocolName = "On Battery")
+        }
+
+        val kv = mutableMapOf<String, String>()
+        sysfsNodes.forEach { node ->
+            kv["${node.category.lowercase(Locale.US)}/${node.key.lowercase(Locale.US)}"] = node.rawValue
+        }
+
+        if (useRoot) {
+            val script = """
+                for d in usb ac main dc wireless charger vooc qcom-battery battery; do
+                  dir="/sys/class/power_supply/${'$'}d"
+                  [ -d "${'$'}dir" ] || continue
+                  for f in real_type type usb_type pd_active pd_voltage_max pd_current_max voltage_max current_max voltage_now input_current_now input_current_limit charge_type fastcharge_mode quick_charge_type; do
+                    if [ -r "${'$'}dir/${'$'}f" ]; then
+                      v=""
+                      read -r v < "${'$'}dir/${'$'}f" 2>/dev/null || true
+                      [ -n "${'$'}v" ] && echo "${'$'}d/${'$'}f=${'$'}v"
+                    fi
+                  done
+                done
+                true
+            """.trimIndent()
+            val res = rootShell.execSu(script, timeoutMs = 2500L)
+            res.stdout.lineSequence().forEach { line ->
+                val idx = line.indexOf('=')
+                if (idx > 0) {
+                    kv[line.substring(0, idx).trim().lowercase(Locale.US)] =
+                        line.substring(idx + 1).trim()
+                }
+            }
+        }
+
+        fun normalizeMv(rawStr: String?): Int {
+            val raw = rawStr?.toLongOrNull()?.let { abs(it) } ?: return 0
+            return when {
+                raw >= 100_000L -> (raw / 1000L).toInt()
+                raw in 1000L..30_000L -> raw.toInt()
+                else -> 0
+            }
+        }
+
+        fun normalizeMa(rawStr: String?): Int {
+            val raw = rawStr?.toLongOrNull()?.let { abs(it) } ?: return 0
+            return when {
+                raw >= 20_000L -> (raw / 1000L).toInt()
+                raw in 50L..19_999L -> raw.toInt()
+                else -> 0
+            }
+        }
+
+        val rawTypeTokens = listOfNotNull(
+            kv["usb/real_type"],
+            kv["usb/usb_type"]?.let { s ->
+                // Extract active bracketed token like "Unknown [PD_PPS]"
+                Regex("""\[([^\]]+)]""").find(s)?.groupValues?.getOrNull(1) ?: s
+            },
+            kv["usb/type"],
+            kv["charger/type"],
+            kv["vooc/type"],
+            kv["wireless/type"],
+            kv["ac/type"],
+            kv["battery/quick_charge_type"]
+        ).filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+
+        val joinedRaw = rawTypeTokens.joinToString(" ").uppercase(Locale.US)
+        val pdActive = (kv["usb/pd_active"]?.toIntOrNull() ?: 0)
+        val fastMode = kv["battery/fastcharge_mode"]?.toIntOrNull() ?: 0
+        val chargeType = kv["battery/charge_type"].orEmpty()
+
+        val maxV = listOf(
+            normalizeMv(kv["usb/pd_voltage_max"]),
+            normalizeMv(kv["usb/voltage_max"]),
+            normalizeMv(kv["ac/voltage_max"]),
+            normalizeMv(kv["dc/voltage_max"]),
+            normalizeMv(kv["wireless/voltage_max"])
+        ).firstOrNull { it > 0 } ?: 0
+
+        val maxA = listOf(
+            normalizeMa(kv["usb/pd_current_max"]),
+            normalizeMa(kv["usb/current_max"]),
+            normalizeMa(kv["usb/input_current_limit"]),
+            normalizeMa(kv["ac/current_max"]),
+            normalizeMa(kv["battery/input_current_limit"]),
+            normalizeMa(kv["wireless/current_max"])
+        ).firstOrNull { it > 0 } ?: 0
+
+        val inputV = listOf(
+            normalizeMv(kv["usb/voltage_now"]),
+            normalizeMv(kv["dc/voltage_now"]),
+            normalizeMv(kv["wireless/voltage_now"])
+        ).firstOrNull { it > 0 } ?: 0
+
+        val inputA = listOf(
+            normalizeMa(kv["usb/input_current_now"]),
+            normalizeMa(kv["dc/input_current_now"]),
+            normalizeMa(kv["wireless/current_now"])
+        ).firstOrNull { it > 0 } ?: 0
+
+        val maxWatts = if (maxV > 0 && maxA > 0) (maxV / 1000.0) * (maxA / 1000.0) else 0.0
+
+        val protocolName = when {
+            pluggedInt == BatteryManager.BATTERY_PLUGGED_WIRELESS -> {
+                if (maxWatts >= 10.0 || joinedRaw.contains("FAST") || joinedRaw.contains("EPP")) {
+                    "Fast Wireless (Qi EPP)"
+                } else {
+                    "Wireless (Qi)"
+                }
+            }
+            joinedRaw.contains("PPS") || pdActive == 2 -> "USB-PD PPS"
+            joinedRaw.contains("PD") || pdActive == 1 -> "USB-PD"
+            joinedRaw.contains("SVOOC") || joinedRaw.contains("SUPERVOOC") -> "SuperVOOC"
+            joinedRaw.contains("VOOC") -> "VOOC Fast Charge"
+            joinedRaw.contains("WARP") || joinedRaw.contains("DASH") -> "Warp / Dash Charge"
+            joinedRaw.contains("HVDCP_3P5") || joinedRaw.contains("QC4") -> "Qualcomm QC 4+"
+            joinedRaw.contains("HVDCP_3") || joinedRaw.contains("QC3") -> "Qualcomm QC 3.0"
+            joinedRaw.contains("HVDCP") || joinedRaw.contains("QC2") -> "Qualcomm QC 2.0"
+            joinedRaw.contains("AFC") -> "Samsung AFC"
+            joinedRaw.contains("PE+") || joinedRaw.contains("PE2") -> "MediaTek Pump Express"
+            joinedRaw.contains("DCP") -> if (maxWatts >= 12.0 || fastMode > 0) "Fast Wall (DCP)" else "Wall Adapter (DCP)"
+            joinedRaw.contains("CDP") -> "USB High-Power (CDP)"
+            joinedRaw.contains("SDP") || pluggedInt == BatteryManager.BATTERY_PLUGGED_USB -> "USB Data Port (SDP)"
+            pluggedInt == BatteryManager.BATTERY_PLUGGED_AC -> if (maxWatts >= 15.0) "Fast AC Adapter" else "AC Adapter"
+            else -> "Connected"
+        }
+
+        val isFast = protocolName.contains("PD") || protocolName.contains("QC") ||
+            protocolName.contains("VOOC") || protocolName.contains("Warp") ||
+            protocolName.contains("AFC") || protocolName.contains("Fast") ||
+            maxWatts >= 14.0 || chargeType.equals("Fast", ignoreCase = true)
+
+        return ChargerProtocolInfo(
+            protocolName = protocolName,
+            usbTypeRaw = rawTypeTokens.firstOrNull().orEmpty(),
+            isFastCharging = isFast,
+            negotiatedMaxVoltageMv = maxV,
+            negotiatedMaxCurrentMa = maxA,
+            negotiatedMaxWatts = maxWatts,
+            inputVoltageMv = inputV,
+            inputCurrentMa = inputA,
+            chargeTypeLabel = chargeType
+        )
     }
 }

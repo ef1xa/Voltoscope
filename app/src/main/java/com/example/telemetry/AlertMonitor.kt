@@ -184,13 +184,13 @@ object AlertMonitor {
         )
 
         val socColor = BatteryMonitorService.socColorForLevel(snapshot.levelPercent)
-        val borderColor = Color.argb(170, Color.red(socColor), Color.green(socColor), Color.blue(socColor))
+        val cardBgRes = BatteryMonitorService.cardBackgroundForLevel(snapshot.levelPercent)
         val socPillBitmap = BatteryMonitorService.createSocPillBitmap(snapshot.levelPercent, snapshot.isCharging)
         val bodySp = fontSizeSp.coerceIn(10, 20).toFloat()
-        val headerSp = (bodySp + 1f).coerceAtMost(21f)
+        val headerSp = (bodySp + 0.5f).coerceAtMost(20.5f)
 
         val alertViews = RemoteViews(context.packageName, R.layout.notification_battery_alert).apply {
-            setInt(R.id.alert_card_border, "setColorFilter", borderColor)
+            setInt(R.id.alert_card_root, "setBackgroundResource", cardBgRes)
             setImageViewBitmap(R.id.alert_soc_pill_img, socPillBitmap)
 
             setTextViewText(R.id.alert_title, title)
@@ -203,11 +203,12 @@ object AlertMonitor {
         val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
             .setSmallIcon(BatteryMonitorService.createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
             .setColor(socColor)
+            .setStyle(null)
             .setCustomContentView(alertViews)
             .setCustomBigContentView(alertViews)
             .setCustomHeadsUpContentView(alertViews)
             .setSortKey("0001")
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setShowWhen(false)
             .setAutoCancel(true)

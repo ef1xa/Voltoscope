@@ -360,7 +360,8 @@ fun NativeNotificationCard(
                 HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    NotificationPreviewRow("Screen on", display.screenOnTime, display.screenOnPct, display.screenOnMah, sem.cyan)
+                    NotificationPreviewRow("Unplugged", display.unpluggedTime, display.unpluggedPct, display.unpluggedMah, sem.cyan)
+                    NotificationPreviewRow("Screen on", display.screenOnTime, display.screenOnPct, display.screenOnMah, MaterialTheme.colorScheme.onSurface)
                     NotificationPreviewRow("Screen off", display.screenOffTime, display.screenOffPct, display.screenOffMah, sem.violet)
                     NotificationPreviewRow("Deep sleep", display.deepSleepTime, display.deepSleepPct, display.deepSleepMah, sem.emerald)
                     NotificationPreviewRow("Awake", display.awakeTime, display.awakePct, display.awakeMah, sem.amber)

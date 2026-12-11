@@ -45,6 +45,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.ui.TelemetryUiState
+import com.example.ui.components.ChargerSpeedTesterCard
 import com.example.ui.components.FormatUtils
 import com.example.ui.components.ScallopedBadge
 import com.example.ui.components.SectionHeader
@@ -61,6 +62,7 @@ import kotlin.math.roundToInt
 fun BatteryHealthScreen(
     uiState: TelemetryUiState,
     onRefreshDiagnostics: () -> Unit,
+    onResetChargerPeak: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val sem = LocalTelemetryColors.current
@@ -253,6 +255,17 @@ fun BatteryHealthScreen(
                     }
                 }
             }
+        }
+
+        // 1b. Charger & Cable Speed Tester
+        item(key = "charger_speed_tester") {
+            ChargerSpeedTesterCard(
+                snapshot = snap,
+                protocol = kernel.chargerProtocol,
+                peakWatts = uiState.chargerTestPeakWatts,
+                peakAmps = uiState.chargerTestPeakAmps,
+                onResetPeak = onResetChargerPeak
+            )
         }
 
         // 2. Detailed Hardware Battery Stats Acquired From Phone

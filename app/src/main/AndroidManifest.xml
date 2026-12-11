@@ -44,6 +44,29 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Continuous local low-level battery current, voltage, temperature, and kernel power telemetry logging" />
         </service>
+
+        <service
+            android:name=".service.VoltScopeTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_voltscope"
+            android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".widget.VoltScopeWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.widget.ACTION_REFRESH_WIDGET" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/voltscope_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

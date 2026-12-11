@@ -30,16 +30,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.telemetry.TelemetryInsights
 import com.example.ui.TelemetryUiState
 import com.example.ui.components.AppMonogramAvatar
-import com.example.ui.components.CpuCoreBarsChart
+import com.example.ui.components.AwakeBlameBreakdownCard
 import com.example.ui.components.FormatUtils
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SegmentedPillBar
@@ -51,7 +54,7 @@ import java.util.Locale
 
 /**
  * Reusable kernel & hardware diagnostics sections placed inside Analytics -> Diagnostics:
- *  - Wakelocks, Alarm Wakeups & Kernel Wakeup Sources
+ *  - Deep Sleep & Awake Blame Breakdown, Wakelocks, Alarm Wakeups & Kernel Wakeup Sources
  *  - CPU Core Frequencies & Device Thermal Sensors
  *  - Raw Power Supply Sysfs Nodes
  */
@@ -62,7 +65,10 @@ fun LazyListScope.diagnosticsSections(
     onSelectSubTab: (Int) -> Unit,
     selectedSysfsCategory: String,
     onSelectSysfsCategory: (String) -> Unit,
-    onRefreshKernel: () -> Unit
+    onRefreshKernel: () -> Unit,
+    onForceStopApp: (packageName: String, appLabel: String) -> Unit,
+    onRestrictAppBg: (packageName: String, appLabel: String) -> Unit,
+    onOpenAppSettings: (packageName: String) -> Unit
 ) {
     val root = uiState.rootInfo
     val kernel = uiState.kernelSnapshot
@@ -84,6 +90,25 @@ fun LazyListScope.diagnosticsSections(
 
     when (selectedSubTab) {
         0 -> {
+            item(key = "awake_blame_breakdown") {
+                val ownPkg = LocalContext.current.packageName
+                val blameItems = remember(ownPkg, uiState.appUsageList, kernel) {
+                    TelemetryInsights.computeAwakeBlame(
+                        ownPackageName = ownPkg,
+                        apps = uiState.appUsageList,
+                        kernel = kernel
+                    )
+                }
+                AwakeBlameBreakdownCard(
+                    snapshot = uiState.liveSnapshot,
+                    blameItems = blameItems,
+                    isRootGranted = root.isGranted,
+                    onForceStopApp = onForceStopApp,
+                    onRestrictAppBg = onRestrictAppBg,
+                    onOpenAppSettings = onOpenAppSettings
+                )
+            }
+
             item(key = "active_userspace_wakelocks") {
                 val activeLocks = kernel.activeUserspaceWakelocks
                 TelemetryCard(accentGlow = if (activeLocks.isNotEmpty()) sem.crimson else null) {
@@ -365,7 +390,67 @@ fun LazyListScope.diagnosticsSections(
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     if (cores.isNotEmpty()) {
-                        CpuCoreBarsChart(cores = cores)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            cores.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    pair.forEach { core ->
+                                        val loadColor = when {
+                                            !core.online -> sem.mutedText
+                                            core.utilizationRatio > 0.8f -> sem.crimson
+                                            core.utilizationRatio > 0.55f -> sem.amber
+                                            else -> sem.emerald
+                                        }
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(sem.surfaceElevated.copy(alpha = 0.7f))
+                                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Core ${core.coreIndex}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = if (!core.online) "OFF"
+                                                    else if (core.curFreqMhz > 0) "${core.curFreqMhz} MHz"
+                                                    else "--",
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontFamily = JetBrainsMonoFamily,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
+                                                    color = loadColor
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.height(3.dp))
+                                            Text(
+                                                text = if (core.maxFreqMhz > 0) {
+                                                    "Max ${core.maxFreqMhz} MHz • ${core.governor}"
+                                                } else {
+                                                    core.governor
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = sem.mutedText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         Text(
                             text = "Grant root access in the System tab to view live per-core CPU frequencies.",

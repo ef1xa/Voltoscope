@@ -46,6 +46,7 @@ import com.example.data.AppThemeMode
 import com.example.telemetry.AppLogEntry
 import com.example.telemetry.RootState
 import com.example.ui.TelemetryUiState
+import com.example.ui.components.RootChargingControlCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SegmentedPillBar
 import com.example.ui.components.StatusPillBadge
@@ -88,6 +89,11 @@ fun KernelRootScreen(
     onToggleNotifElectrical: (Boolean) -> Unit,
     onToggleNotifTempVoltage: (Boolean) -> Unit,
     onToggleNotifEta: (Boolean) -> Unit,
+    onToggleRootChargeLimit: (Boolean) -> Unit,
+    onSelectRootChargeLimitPercent: (Int) -> Unit,
+    onToggleRootThermalPause: (Boolean) -> Unit,
+    onSelectRootThermalPauseTemp: (Double) -> Unit,
+    onToggleManualChargePause: () -> Unit,
     onToggleAppLogger: (Boolean) -> Unit,
     onCopyAppLogs: () -> Unit,
     onShareAppLogs: () -> Unit,
@@ -248,7 +254,21 @@ fun KernelRootScreen(
                     }
                 }
 
-                // 2. Background Protection
+                // 2. Root Charging Limit & Bypass Control
+                item(key = "root_charging_control_card") {
+                    RootChargingControlCard(
+                        settings = uiState.settings,
+                        controlState = uiState.chargingControl,
+                        isRootGranted = root.isGranted,
+                        onToggleRootChargeLimit = onToggleRootChargeLimit,
+                        onSelectLimitPercent = onSelectRootChargeLimitPercent,
+                        onToggleThermalPause = onToggleRootThermalPause,
+                        onSelectThermalPauseTemp = onSelectRootThermalPauseTemp,
+                        onToggleManualPause = onToggleManualChargePause
+                    )
+                }
+
+                // 3. Background Protection
                 item(key = "background_protection_card") {
                     BackgroundProtectionCard(
                         keepAliveEnabled = uiState.settings.keepAliveBackground,

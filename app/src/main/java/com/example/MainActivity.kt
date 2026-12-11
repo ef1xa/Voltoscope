@@ -33,14 +33,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -166,7 +166,6 @@ private fun VoltScopeAppContent(
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val liveSamples by viewModel.liveOscilloscopeSamples.collectAsStateWithLifecycle()
-    val chartSamples by viewModel.chartHistorySamples.collectAsStateWithLifecycle()
     val sessionHistory by viewModel.sessionHistory.collectAsStateWithLifecycle()
     val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
     val appLogs by viewModel.appLogs.collectAsStateWithLifecycle()
@@ -346,7 +345,7 @@ private fun VoltScopeAppContent(
             NavItemSpec(AppDestination.LIVE, R.string.nav_live, Icons.Filled.BatteryChargingFull, Icons.Outlined.BatteryStd),
             NavItemSpec(AppDestination.APPS, R.string.nav_apps, Icons.Filled.Apps, Icons.Outlined.Apps),
             NavItemSpec(AppDestination.HEALTH, R.string.nav_health, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
-            NavItemSpec(AppDestination.CHARTS, R.string.nav_charts, Icons.Filled.ShowChart, Icons.Outlined.ShowChart),
+            NavItemSpec(AppDestination.CHARTS, R.string.nav_charts, Icons.Filled.History, Icons.Outlined.History),
             NavItemSpec(AppDestination.KERNEL, R.string.nav_kernel, Icons.Filled.Tune, Icons.Outlined.Tune)
         )
     }
@@ -523,11 +522,12 @@ private fun VoltScopeAppContent(
                                     onToggleBgService = handleBgServiceToggle,
                                     onSelectSamplingInterval = viewModel::setSamplingInterval,
                                     onResetChargeSession = viewModel::resetChargeSession,
+                                    onResetChargerPeak = viewModel::resetChargerSpeedPeak,
                                     onOpenAlerts = { viewModel.setShowAlertsPanel(true) },
                                     onOpenAppsTab = { viewModel.selectTab(AppDestination.APPS) },
                                     onOpenHealthTab = { viewModel.selectTab(AppDestination.HEALTH) },
                                     onOpenChartsTab = { viewModel.openAnalyticsSection(0) },
-                                    onOpenKernelTab = { viewModel.openAnalyticsSection(2) },
+                                    onOpenKernelTab = { viewModel.openAnalyticsSection(1) },
                                     onSelectApp = viewModel::inspectApp
                                 )
                                 AppDestination.APPS -> AppConsumptionScreen(
@@ -545,19 +545,20 @@ private fun VoltScopeAppContent(
                                 )
                                 AppDestination.HEALTH -> BatteryHealthScreen(
                                     uiState = uiState,
-                                    onRefreshDiagnostics = viewModel::refreshKernelNow
+                                    onRefreshDiagnostics = viewModel::refreshKernelNow,
+                                    onResetChargerPeak = viewModel::resetChargerSpeedPeak
                                 )
                                 AppDestination.CHARTS -> ChartsLabScreen(
                                     uiState = uiState,
-                                    historySamples = chartSamples,
                                     sessionHistory = sessionHistory,
                                     onSelectAnalyticsSection = viewModel::selectAnalyticsSection,
-                                    onSelectTimeframe = viewModel::selectTimeframe,
                                     onSelectSessionFilter = viewModel::setSessionFilterMode,
                                     onDeleteSession = viewModel::deleteSession,
                                     onClearSessionHistory = viewModel::clearSessionHistory,
-                                    onClearHistory = viewModel::clearTelemetryLog,
-                                    onRefreshKernel = viewModel::refreshKernelNow
+                                    onRefreshKernel = viewModel::refreshKernelNow,
+                                    onForceStopApp = viewModel::forceStopAppViaRoot,
+                                    onRestrictAppBg = viewModel::restrictAppBackgroundViaRoot,
+                                    onOpenAppSettings = openAppSystemSettings
                                 )
                                 AppDestination.KERNEL -> KernelRootScreen(
                                     uiState = uiState,
@@ -588,6 +589,11 @@ private fun VoltScopeAppContent(
                                     onToggleNotifElectrical = viewModel::setNotifShowElectrical,
                                     onToggleNotifTempVoltage = viewModel::setNotifShowTempVoltage,
                                     onToggleNotifEta = viewModel::setNotifShowEta,
+                                    onToggleRootChargeLimit = viewModel::setRootChargeLimitEnabled,
+                                    onSelectRootChargeLimitPercent = viewModel::setRootChargeLimitPercent,
+                                    onToggleRootThermalPause = viewModel::setRootThermalChargePauseEnabled,
+                                    onSelectRootThermalPauseTemp = viewModel::setRootThermalPauseTempC,
+                                    onToggleManualChargePause = viewModel::toggleManualChargePause,
                                     onToggleAppLogger = viewModel::setAppLoggerEnabled,
                                     onCopyAppLogs = copyAppLogs,
                                     onShareAppLogs = shareAppLogs,

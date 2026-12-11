@@ -270,7 +270,7 @@ fun AppConsumptionScreen(
             TelemetryCard(accentGlow = if (rootAttributedCount > 0) sem.emerald else sem.cyan) {
                 SectionHeader(
                     title = "App Battery Usage",
-                    subtitle = "${filteredApps.size} apps • ${FormatUtils.formatMah(totalMah)} estimated",
+                    subtitle = "Since unplugged • ${filteredApps.size} apps • ${FormatUtils.formatMah(totalMah)}",
                     icon = Icons.Filled.Apps,
                     accentColor = if (rootAttributedCount > 0) sem.emerald else sem.cyan,
                     trailing = {
@@ -358,7 +358,7 @@ fun AppConsumptionScreen(
                     CompactTimeStat("Total", FormatUtils.formatDuration(snap.totalTimeMs), MaterialTheme.colorScheme.onSurface)
                     CompactTimeStat("Screen On", FormatUtils.formatDuration(snap.screenOnTimeMs), sem.cyan)
                     CompactTimeStat("Deep Sleep", FormatUtils.formatDuration(snap.deepSleepMs), sem.emerald)
-                    CompactTimeStat("Awake", FormatUtils.formatDuration(snap.awakeTimeMs), sem.amber)
+                    CompactTimeStat("Awake", FormatUtils.formatDuration(snap.awakeScreenOffMs), sem.amber)
                 }
             }
         }

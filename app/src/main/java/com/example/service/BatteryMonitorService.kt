@@ -35,6 +35,7 @@ import com.example.telemetry.AppLogger
 import com.example.telemetry.BatterySnapshot
 import com.example.telemetry.KernelSnapshot
 import com.example.ui.components.FormatUtils
+import com.example.widget.VoltScopeWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +56,9 @@ data class NotificationMetricsDisplay(
     val rowRates: String,
     val activeRateText: String,
     val idleRateText: String,
+    val unpluggedTime: String,
+    val unpluggedPct: String,
+    val unpluggedMah: String,
     val screenOnTime: String,
     val screenOnPct: String,
     val screenOnMah: String,
@@ -86,6 +90,9 @@ class BatteryMonitorService : Service() {
     @Volatile
     private var pendingPowerEventSample: Boolean = false
 
+    @Volatile
+    private var pendingUnplugEvent: Boolean = false
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -104,7 +111,8 @@ class BatteryMonitorService : Service() {
                     wakeSignal.trySend(Unit)
                 }
                 Intent.ACTION_POWER_DISCONNECTED -> {
-                    AppLogger.info("Session", "Power disconnected broadcast — starting automatic discharge session")
+                    AppLogger.info("Session", "Power disconnected broadcast — resetting app usage & starting discharge session")
+                    pendingUnplugEvent = true
                     pendingPowerEventSample = true
                     wakeSignal.trySend(Unit)
                 }
@@ -169,6 +177,7 @@ class BatteryMonitorService : Service() {
             _isRunning.value = true
             AppLogger.info("Service", "Foreground battery monitor service started")
         }
+        VoltScopeTileService.requestUpdate(this)
         if (monitorJob?.isActive != true) {
             startLoop()
         }
@@ -196,12 +205,23 @@ class BatteryMonitorService : Service() {
                 if (forceWakeRefresh) pendingScreenWakeRefresh = false
                 val forcePowerSample = pendingPowerEventSample
                 if (forcePowerSample) pendingPowerEventSample = false
+                val isUnplugEvent = pendingUnplugEvent
+                if (isUnplugEvent) pendingUnplugEvent = false
 
                 // While screen is off (and not a plug/unplug transition), suspend cleanly until
                 // ACTION_SCREEN_ON or ACTION_POWER_* so VoltScope adds zero Awake/CPU time.
                 if (!screenOn && !forcePowerSample) {
                     wakeSignal.receive()
                     continue
+                }
+
+                if (isUnplugEvent) {
+                    runCatching {
+                        repository.onChargerUnplugged(
+                            timestampMs = now,
+                            useRoot = rootInfo.isGranted && settings.preferRootProbes
+                        )
+                    }
                 }
 
                 // Pause all root `su` calls when screen is off to keep idle drain near zero
@@ -281,6 +301,7 @@ class BatteryMonitorService : Service() {
     override fun onDestroy() {
         _isRunning.value = false
         lastPostedSignature = null
+        VoltScopeTileService.requestUpdate(this)
         runCatching { unregisterReceiver(screenStateReceiver) }
         monitorJob?.cancel()
         wakeSignal.close()
@@ -341,6 +362,11 @@ class BatteryMonitorService : Service() {
             )
         }
 
+        fun latestSnapshotOrBootstrap(context: Context): BatterySnapshot =
+            lastSnapshot ?: createBootstrapSnapshot(context)
+
+        fun latestSettings(): TelemetrySettings = lastSettings
+
         /**
          * Smoothly maps battery state of charge (0..100%) from vivid Red (0%) -> Amber (50%) -> Emerald Green (100%).
          */
@@ -350,6 +376,16 @@ class BatteryMonitorService : Service() {
             val sat = 0.88f - 0.08f * fraction
             val value = 0.94f - 0.06f * fraction
             return Color.HSVToColor(floatArrayOf(hue, sat, value))
+        }
+
+        fun cardBackgroundForLevel(levelPercent: Int): Int {
+            return when (levelPercent.coerceIn(0, 100)) {
+                in 0..15 -> R.drawable.bg_notif_card_critical
+                in 16..30 -> R.drawable.bg_notif_card_low
+                in 31..55 -> R.drawable.bg_notif_card_mid
+                in 56..79 -> R.drawable.bg_notif_card_good
+                else -> R.drawable.bg_notif_card_high
+            }
         }
 
         fun start(context: Context) {
@@ -451,6 +487,7 @@ class BatteryMonitorService : Service() {
                 append(display.rowNow).append('|')
                 append(display.activeRateText).append('|')
                 append(display.idleRateText).append('|')
+                append(display.unpluggedTime).append(display.unpluggedPct).append(display.unpluggedMah).append('|')
                 append(display.screenOnTime).append(display.screenOnPct).append(display.screenOnMah).append('|')
                 append(display.screenOffTime).append(display.screenOffPct).append(display.screenOffMah).append('|')
                 append(display.deepSleepTime).append(display.deepSleepPct).append(display.deepSleepMah).append('|')
@@ -469,6 +506,7 @@ class BatteryMonitorService : Service() {
                     preformatted = display
                 )
             )
+            VoltScopeWidgetProvider.updateAllWidgets(context, snapshot, settings, force = force)
         }
 
         fun formatMetricsDisplay(
@@ -515,11 +553,17 @@ class BatteryMonitorService : Service() {
             val idleRateText = String.format(Locale.US, "Idle %.1f%%/h", snapshot.idleRatePercentPerHr)
             val rowRates = "$activeRateText · $idleRateText"
 
+            val unpluggedUsedPct = (snapshot.screenOnUsedPercent + snapshot.screenOffUsedPercent).coerceAtLeast(0.0)
+            val unpluggedUsedMah = (snapshot.screenOnUsedMah + snapshot.screenOffUsedMah).coerceAtLeast(0.0)
+
             return NotificationMetricsDisplay(
                 rowNow = rowNow,
                 rowRates = rowRates,
                 activeRateText = activeRateText,
                 idleRateText = idleRateText,
+                unpluggedTime = FormatUtils.formatDuration(snapshot.totalTimeMs),
+                unpluggedPct = String.format(Locale.US, "%.1f%%", unpluggedUsedPct),
+                unpluggedMah = String.format(Locale.US, "%.0f mAh", unpluggedUsedMah),
                 screenOnTime = FormatUtils.formatDuration(snapshot.screenOnTimeMs),
                 screenOnPct = String.format(Locale.US, "%.1f%%", snapshot.screenOnUsedPercent),
                 screenOnMah = String.format(Locale.US, "%.0f mAh", snapshot.screenOnUsedMah),
@@ -736,26 +780,15 @@ class BatteryMonitorService : Service() {
             }
 
             val socColor = socColorForLevel(snapshot.levelPercent)
-            val borderColor = Color.argb(170, Color.red(socColor), Color.green(socColor), Color.blue(socColor))
+            val cardBgRes = cardBackgroundForLevel(snapshot.levelPercent)
             val socPillBitmap = createSocPillBitmap(snapshot.levelPercent, snapshot.isCharging)
             val display = preformatted ?: formatMetricsDisplay(snapshot, settings)
             val bodySp = settings.notificationFontSizeSp.coerceIn(10, 20).toFloat()
-            val headerSp = (bodySp + 1f).coerceAtMost(21f)
+            val headerSp = (bodySp + 0.5f).coerceAtMost(20.5f)
             val ratesSp = (bodySp - 0.5f).coerceAtLeast(9.5f)
 
-            val collapsedViews = RemoteViews(context.packageName, R.layout.notification_battery_collapsed).apply {
-                setInt(R.id.notif_card_border, "setColorFilter", borderColor)
-                setImageViewBitmap(R.id.notif_soc_pill_img, socPillBitmap)
-
-                setTextViewText(R.id.notif_row_now, display.rowNow)
-                setTextViewTextSize(R.id.notif_row_now, TypedValue.COMPLEX_UNIT_SP, headerSp)
-
-                setTextViewText(R.id.notif_row_rates, display.rowRates)
-                setTextViewTextSize(R.id.notif_row_rates, TypedValue.COMPLEX_UNIT_SP, ratesSp)
-            }
-
-            val expandedViews = RemoteViews(context.packageName, R.layout.notification_battery_expanded).apply {
-                setInt(R.id.notif_card_border, "setColorFilter", borderColor)
+            val fullCardViews = RemoteViews(context.packageName, R.layout.notification_battery_expanded).apply {
+                setInt(R.id.notif_card_root, "setBackgroundResource", cardBgRes)
                 setImageViewBitmap(R.id.notif_soc_pill_img, socPillBitmap)
 
                 setTextViewText(R.id.notif_row_now, display.rowNow)
@@ -765,6 +798,7 @@ class BatteryMonitorService : Service() {
                 setTextViewTextSize(R.id.notif_row_rates, TypedValue.COMPLEX_UNIT_SP, ratesSp)
 
                 val bodyIds = intArrayOf(
+                    R.id.notif_label_unplugged, R.id.notif_unplugged_time, R.id.notif_unplugged_pct, R.id.notif_unplugged_mah,
                     R.id.notif_label_screen_on, R.id.notif_screen_on_time, R.id.notif_screen_on_pct, R.id.notif_screen_on_mah,
                     R.id.notif_label_screen_off, R.id.notif_screen_off_time, R.id.notif_screen_off_pct, R.id.notif_screen_off_mah,
                     R.id.notif_label_deep_sleep, R.id.notif_deep_sleep_time, R.id.notif_deep_sleep_pct, R.id.notif_deep_sleep_mah,
@@ -773,6 +807,10 @@ class BatteryMonitorService : Service() {
                 for (id in bodyIds) {
                     setTextViewTextSize(id, TypedValue.COMPLEX_UNIT_SP, bodySp)
                 }
+
+                setTextViewText(R.id.notif_unplugged_time, display.unpluggedTime)
+                setTextViewText(R.id.notif_unplugged_pct, display.unpluggedPct)
+                setTextViewText(R.id.notif_unplugged_mah, display.unpluggedMah)
 
                 setTextViewText(R.id.notif_screen_on_time, display.screenOnTime)
                 setTextViewText(R.id.notif_screen_on_pct, display.screenOnPct)
@@ -797,15 +835,16 @@ class BatteryMonitorService : Service() {
                 NotificationCompat.VISIBILITY_SECRET
             }
 
-            // Undecorated full-width dark bordered card RemoteViews — eliminates the Android header
-            // app icon chrome completely, updates in-place with cached bitmaps for zero 1s flicker,
-            // and auto-expands at top of lockscreen & shade via silent IMPORTANCE_HIGH + sortKey("0000").
+            // Full-width dark bordered card passed to content, bigContent, and headsUp slots
+            // so the notification stays expanded all the time with zero collapsed stub.
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
                 .setColor(socColor)
-                .setCustomContentView(collapsedViews)
-                .setCustomBigContentView(expandedViews)
-                .setCustomHeadsUpContentView(expandedViews)
+                .setStyle(null)
+                .setCustomContentView(fullCardViews)
+                .setCustomBigContentView(fullCardViews)
+                .setCustomHeadsUpContentView(fullCardViews)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
                 .setSortKey("0000")
                 .setOngoing(true)
                 .setAutoCancel(false)
@@ -813,7 +852,7 @@ class BatteryMonitorService : Service() {
                 .setSilent(true)
                 .setShowWhen(false)
                 .setVisibility(lockscreenVisibility)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
                 .setContentIntent(openPending)
                 .setDeleteIntent(repostPending)

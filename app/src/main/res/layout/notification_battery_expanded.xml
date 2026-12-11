@@ -1,298 +1,54 @@
 <?xml version="1.0" encoding="utf-8"?>
-<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/notif_card_root"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@drawable/bg_notif_card_fill">
+    android:background="@drawable/bg_notif_card_high"
+    android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="10dp">
 
+    <!-- Header: Dynamic rounded battery+SoC pill on left, live telemetry + rates on right -->
     <LinearLayout
-        android:id="@+id/notif_card_content"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:paddingStart="14dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="14dp"
-        android:paddingBottom="12dp">
-
-        <!-- Header: Dynamic rounded battery+SoC pill on left, live telemetry + rates on right -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <ImageView
-                android:id="@+id/notif_soc_pill_img"
-                android:layout_width="60dp"
-                android:layout_height="34dp"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter" />
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:id="@+id/notif_row_now"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:fontFamily="monospace"
-                    android:includeFontPadding="false"
-                    android:maxLines="2"
-                    android:textColor="#F4F6FB"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/notif_row_rates"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    android:ellipsize="end"
-                    android:fontFamily="monospace"
-                    android:includeFontPadding="false"
-                    android:maxLines="1"
-                    android:textColor="#8C92A4" />
-            </LinearLayout>
-        </LinearLayout>
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
         <ImageView
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginTop="10dp"
-            android:layout_marginBottom="10dp"
-            android:background="#22FFFFFF"
-            android:contentDescription="@null" />
+            android:id="@+id/notif_soc_pill_img"
+            android:layout_width="58dp"
+            android:layout_height="34dp"
+            android:contentDescription="@null"
+            android:scaleType="fitCenter" />
 
-        <!-- Row 1: Screen on -->
         <LinearLayout
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
 
             <TextView
-                android:id="@+id/notif_label_screen_on"
-                android:layout_width="0dp"
+                android:id="@+id/notif_row_now"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1.28"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="start"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:text="Screen on"
-                android:textColor="#D7DDF2" />
-
-            <TextView
-                android:id="@+id/notif_screen_on_time"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="0.98"
                 android:ellipsize="end"
                 android:fontFamily="monospace"
-                android:gravity="start"
                 android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#F4F6FB" />
+                android:maxLines="2"
+                android:textColor="#F4F6FB"
+                android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/notif_screen_on_pct"
-                android:layout_width="0dp"
+                android:id="@+id/notif_row_rates"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="0.78"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
                 android:fontFamily="monospace"
-                android:gravity="end"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#F4F6FB" />
-
-            <TextView
-                android:id="@+id/notif_screen_on_mah"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1.05"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="end"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#8C92A4" />
-        </LinearLayout>
-
-        <!-- Row 2: Screen off -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="5dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/notif_label_screen_off"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1.28"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="start"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:text="Screen off"
-                android:textColor="#9EA8C9" />
-
-            <TextView
-                android:id="@+id/notif_screen_off_time"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="0.98"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="start"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#F4F6FB" />
-
-            <TextView
-                android:id="@+id/notif_screen_off_pct"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="0.78"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="end"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#F4F6FB" />
-
-            <TextView
-                android:id="@+id/notif_screen_off_mah"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1.05"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="end"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#8C92A4" />
-        </LinearLayout>
-
-        <!-- Row 3: Deep sleep -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="5dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/notif_label_deep_sleep"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1.28"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="start"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:text="Deep sleep"
-                android:textColor="#43DF88" />
-
-            <TextView
-                android:id="@+id/notif_deep_sleep_time"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="0.98"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="start"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#F4F6FB" />
-
-            <TextView
-                android:id="@+id/notif_deep_sleep_pct"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="0.78"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="end"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#F4F6FB" />
-
-            <TextView
-                android:id="@+id/notif_deep_sleep_mah"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1.05"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="end"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#8C92A4" />
-        </LinearLayout>
-
-        <!-- Row 4: Awake -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="5dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/notif_label_awake"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1.28"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="start"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:text="Awake"
-                android:textColor="#F6C667" />
-
-            <TextView
-                android:id="@+id/notif_awake_time"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="0.98"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="start"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#F4F6FB" />
-
-            <TextView
-                android:id="@+id/notif_awake_pct"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="0.78"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="end"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:textColor="#F4F6FB" />
-
-            <TextView
-                android:id="@+id/notif_awake_mah"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1.05"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:gravity="end"
                 android:includeFontPadding="false"
                 android:maxLines="1"
                 android:textColor="#8C92A4" />
@@ -300,14 +56,299 @@
     </LinearLayout>
 
     <ImageView
-        android:id="@+id/notif_card_border"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_alignStart="@id/notif_card_content"
-        android:layout_alignTop="@id/notif_card_content"
-        android:layout_alignEnd="@id/notif_card_content"
-        android:layout_alignBottom="@id/notif_card_content"
-        android:contentDescription="@null"
-        android:scaleType="fitXY"
-        android:src="@drawable/bg_notif_card_stroke" />
-</RelativeLayout>
+        android:layout_height="1dp"
+        android:layout_marginTop="7dp"
+        android:layout_marginBottom="7dp"
+        android:background="#22FFFFFF"
+        android:contentDescription="@null" />
+
+    <!-- Row 0: Total time since unplugged -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/notif_label_unplugged"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.20"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="@string/notif_label_unplugged"
+            android:textColor="#38BDF8" />
+
+        <TextView
+            android:id="@+id/notif_unplugged_time"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.98"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_unplugged_pct"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.80"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_unplugged_mah"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.02"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#8C92A4" />
+    </LinearLayout>
+
+    <!-- Row 1: Screen on -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/notif_label_screen_on"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.20"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="@string/notif_label_screen_on"
+            android:textColor="#D7DDF2" />
+
+        <TextView
+            android:id="@+id/notif_screen_on_time"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.98"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_screen_on_pct"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.80"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_screen_on_mah"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.02"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#8C92A4" />
+    </LinearLayout>
+
+    <!-- Row 2: Screen off -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/notif_label_screen_off"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.20"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="@string/notif_label_screen_off"
+            android:textColor="#9EA8C9" />
+
+        <TextView
+            android:id="@+id/notif_screen_off_time"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.98"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_screen_off_pct"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.80"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_screen_off_mah"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.02"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#8C92A4" />
+    </LinearLayout>
+
+    <!-- Row 3: Deep sleep -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/notif_label_deep_sleep"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.20"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="@string/notif_label_deep_sleep"
+            android:textColor="#43DF88" />
+
+        <TextView
+            android:id="@+id/notif_deep_sleep_time"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.98"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_deep_sleep_pct"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.80"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_deep_sleep_mah"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.02"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#8C92A4" />
+    </LinearLayout>
+
+    <!-- Row 4: Awake -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/notif_label_awake"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.20"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif-medium"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="@string/notif_label_awake"
+            android:textColor="#F6C667" />
+
+        <TextView
+            android:id="@+id/notif_awake_time"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.98"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_awake_pct"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="0.80"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="start"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#F4F6FB" />
+
+        <TextView
+            android:id="@+id/notif_awake_mah"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1.02"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:textColor="#8C92A4" />
+    </LinearLayout>
+</LinearLayout>

@@ -12,13 +12,14 @@ import android.os.Build
 import android.os.Process
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
- * Collects real per-app battery & usage telemetry:
- *  - Total usage time, Screen On (Foreground) time, Screen Off / Background / FGS time
- *  - mAh used, % of current battery usage, and % of device battery capacity
- *  - Per-app partial wakelock tags, durations, wake counts, and active wakelock detection
+ * Collects real per-app battery & usage telemetry strictly since the last unplug event:
+ *  - Exact Foreground (Screen On) & Foreground Service durations via UsageEvents since unplug
+ *  - Root `dumpsys batterystats --checkin` since-last-charge (`l`) mAh, CPU, wakelocks & network
+ *  - Automatic partial-charge unplug baseline subtraction so app usage resets to 0 on unplug
  */
 class AppUsageCollector(
     private val context: Context,
@@ -31,6 +32,13 @@ class AppUsageCollector(
     private val activityManager =
         context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     private val packageManager = context.packageManager
+
+    // Baseline snapshots captured immediately when unplugging from charger so partial charges
+    // (where Android does not reset dumpsys batterystats or boot-wide TrafficStats) still start at 0.
+    @Volatile
+    private var baselineUnpluggedAtMs: Long = 0L
+    private val rootBaselineByPkg = ConcurrentHashMap<String, RootUidStats>()
+    private val trafficBaselineByUid = ConcurrentHashMap<Int, Pair<Long, Long>>()
 
     fun hasUsageStatsPermission(): Boolean {
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -50,15 +58,47 @@ class AppUsageCollector(
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
+    /**
+     * Called immediately when the device unplugs from charger.
+     * Captures current root batterystats & UID network counters as zero-baselines for the new cycle.
+     */
+    suspend fun markUnplugged(unpluggedAtMs: Long, useRoot: Boolean) = withContext(Dispatchers.IO) {
+        baselineUnpluggedAtMs = unpluggedAtMs
+        rootBaselineByPkg.clear()
+        trafficBaselineByUid.clear()
+
+        if (useRoot) {
+            val currentRoot = parseRootBatteryStatsCheckin()
+            currentRoot.forEach { (pkg, stats) ->
+                rootBaselineByPkg[pkg] = stats.copy(wakelockDetails = stats.wakelockDetails.toMutableList())
+                val uidRx = TrafficStats.getUidRxBytes(stats.uid).let { if (it < 0L) 0L else it }
+                val uidTx = TrafficStats.getUidTxBytes(stats.uid).let { if (it < 0L) 0L else it }
+                trafficBaselineByUid[stats.uid] = uidRx to uidTx
+            }
+        }
+
+        // Snapshot currently running app UIDs' network traffic so stale boot totals don't leak into new cycle
+        runCatching {
+            activityManager.runningAppProcesses?.forEach { proc ->
+                val uid = proc.uid
+                if (uid > 0 && !trafficBaselineByUid.containsKey(uid)) {
+                    val uidRx = TrafficStats.getUidRxBytes(uid).let { if (it < 0L) 0L else it }
+                    val uidTx = TrafficStats.getUidTxBytes(uid).let { if (it < 0L) 0L else it }
+                    trafficBaselineByUid[uid] = uidRx to uidTx
+                }
+            }
+        }
+    }
+
     suspend fun collectAppTelemetry(
-        windowMs: Long = 24L * 60 * 60 * 1000L,
+        sinceMs: Long,
         useRoot: Boolean,
         avgDeviceCurrentMa: Double,
         batteryCapacityMah: Double = 4500.0,
         activeWakelocks: List<ActiveWakelockInfo> = emptyList()
     ): List<AppUsageTelemetry> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        val start = (now - windowMs).coerceAtLeast(0L)
+        val start = sinceMs.coerceIn(0L, now)
 
         val runningPackages = runCatching {
             activityManager.runningAppProcesses
@@ -70,48 +110,63 @@ class AppUsageCollector(
         val activeWakelocksByPkg = activeWakelocks.groupBy { it.packageName }
         val activeWakelocksByUid = activeWakelocks.groupBy { it.uid }
 
-        val rootParsed = if (useRoot) parseRootBatteryStatsCheckin() else emptyMap()
+        val rawRootParsed = if (useRoot) parseRootBatteryStatsCheckin() else emptyMap()
+        val rootParsed = applyUnplugBaselineIfApplicable(rawRootParsed, start)
         val usageMap = mutableMapOf<String, UsageAccumulator>()
 
-        if (hasUsageStatsPermission()) {
-            val statsList = runCatching {
-                usageStatsManager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, now)
-            }.getOrNull().orEmpty()
-
-            for (stat in statsList) {
-                val pkg = stat.packageName ?: continue
-                val acc = usageMap.getOrPut(pkg) { UsageAccumulator(pkg) }
-                acc.foregroundTimeMs += stat.totalTimeInForeground
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    acc.foregroundServiceTimeMs += stat.totalTimeForegroundServiceUsed
-                }
-                if (stat.lastTimeUsed > acc.lastTimeUsedMs) {
-                    acc.lastTimeUsedMs = stat.lastTimeUsed
-                }
-            }
-
+        if (hasUsageStatsPermission() && now > start) {
+            // Query exact UsageEvents strictly from `start` (last unplug time) to `now`.
+            // Avoids INTERVAL_DAILY buckets that bleed usage from before the phone was unplugged.
             runCatching {
                 val events = usageStatsManager.queryEvents(start, now)
                 val event = UsageEvents.Event()
-                val fgsStarts = mutableMapOf<String, Long>()
+                val fgResumedAt = mutableMapOf<String, Long>()
+                val fgsStartedAt = mutableMapOf<String, Long>()
+
                 while (events.hasNextEvent()) {
                     events.getNextEvent(event)
                     val pkg = event.packageName ?: continue
+                    val ts = event.timeStamp
+                    if (ts < start) continue
                     val acc = usageMap.getOrPut(pkg) { UsageAccumulator(pkg) }
+                    if (ts > acc.lastTimeUsedMs) acc.lastTimeUsedMs = ts
+
                     when (event.eventType) {
-                        UsageEvents.Event.ACTIVITY_RESUMED -> acc.launchCount++
-                        UsageEvents.Event.FOREGROUND_SERVICE_START -> {
-                            fgsStarts[pkg] = event.timeStamp
+                        UsageEvents.Event.ACTIVITY_RESUMED -> {
+                            acc.launchCount++
+                            fgResumedAt[pkg] = ts
                         }
-                        UsageEvents.Event.FOREGROUND_SERVICE_STOP -> {
-                            val started = fgsStarts.remove(pkg)
-                            if (started != null && event.timeStamp > started) {
-                                val delta = event.timeStamp - started
-                                if (acc.foregroundServiceTimeMs < delta) {
-                                    acc.foregroundServiceTimeMs += delta
-                                }
+                        UsageEvents.Event.ACTIVITY_PAUSED,
+                        UsageEvents.Event.ACTIVITY_STOPPED -> {
+                            val started = fgResumedAt.remove(pkg)
+                            if (started != null && ts > started) {
+                                acc.foregroundTimeMs += (ts - started)
                             }
                         }
+                        UsageEvents.Event.FOREGROUND_SERVICE_START -> {
+                            fgsStartedAt[pkg] = ts
+                        }
+                        UsageEvents.Event.FOREGROUND_SERVICE_STOP -> {
+                            val started = fgsStartedAt.remove(pkg)
+                            if (started != null && ts > started) {
+                                acc.foregroundServiceTimeMs += (ts - started)
+                            }
+                        }
+                    }
+                }
+
+                // Close still-open foreground / FGS intervals up to `now`
+                fgResumedAt.forEach { (pkg, started) ->
+                    if (now > started) {
+                        val acc = usageMap.getOrPut(pkg) { UsageAccumulator(pkg) }
+                        acc.foregroundTimeMs += (now - started)
+                        acc.lastTimeUsedMs = maxOf(acc.lastTimeUsedMs, now)
+                    }
+                }
+                fgsStartedAt.forEach { (pkg, started) ->
+                    if (now > started) {
+                        val acc = usageMap.getOrPut(pkg) { UsageAccumulator(pkg) }
+                        acc.foregroundServiceTimeMs += (now - started)
                     }
                 }
             }
@@ -131,14 +186,8 @@ class AppUsageCollector(
             acc.rootEntry = rootEntry
         }
 
-        if (usageMap.isEmpty()) {
-            val launcherApps = queryLauncherPackages()
-            for (pkg in (launcherApps + runningPackages + context.packageName)) {
-                usageMap.getOrPut(pkg) { UsageAccumulator(pkg) }
-            }
-        }
-
         val effectiveBatteryMah = batteryCapacityMah.coerceAtLeast(1000.0)
+        val hasTrafficBaseline = baselineUnpluggedAtMs > 0L && abs(baselineUnpluggedAtMs - start) <= 60_000L
 
         val rawItems = usageMap.values.mapNotNull { acc ->
             val appInfo = resolveApplicationInfo(acc.packageName)
@@ -148,10 +197,27 @@ class AppUsageCollector(
             } ?: acc.packageName.substringAfterLast('.')
             val isSystem = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
 
-            val uidRx = TrafficStats.getUidRxBytes(uid).let { if (it == TrafficStats.UNSUPPORTED.toLong()) 0L else it.coerceAtLeast(0L) }
-            val uidTx = TrafficStats.getUidTxBytes(uid).let { if (it == TrafficStats.UNSUPPORTED.toLong()) 0L else it.coerceAtLeast(0L) }
-            val rxBytes = maxOf(uidRx, acc.rootEntry?.rxBytes ?: 0L)
-            val txBytes = maxOf(uidTx, acc.rootEntry?.txBytes ?: 0L)
+            val rxBytes: Long
+            val txBytes: Long
+            if (acc.rootEntry != null) {
+                rxBytes = acc.rootEntry!!.rxBytes
+                txBytes = acc.rootEntry!!.txBytes
+            } else if (hasTrafficBaseline) {
+                val base = trafficBaselineByUid[uid]
+                val curRx = TrafficStats.getUidRxBytes(uid).let { if (it < 0L) 0L else it }
+                val curTx = TrafficStats.getUidTxBytes(uid).let { if (it < 0L) 0L else it }
+                if (base != null) {
+                    rxBytes = (curRx - base.first).coerceAtLeast(0L)
+                    txBytes = (curTx - base.second).coerceAtLeast(0L)
+                } else {
+                    trafficBaselineByUid[uid] = curRx to curTx
+                    rxBytes = 0L
+                    txBytes = 0L
+                }
+            } else {
+                rxBytes = 0L
+                txBytes = 0L
+            }
 
             val cpuUserMs = acc.rootEntry?.cpuUserMs ?: 0L
             val cpuSystemMs = acc.rootEntry?.cpuSystemMs ?: 0L
@@ -186,20 +252,6 @@ class AppUsageCollector(
             val screenOffTimeMs = maxOf(wakelockTimeMs, backgroundTimeMs)
             val totalUsageTimeMs = screenOnTimeMs + backgroundTimeMs
 
-            val hasActivity = totalUsageTimeMs > 0L ||
-                acc.foregroundServiceTimeMs > 0L ||
-                (cpuUserMs + cpuSystemMs) > 0L ||
-                wakelockTimeMs > 0L ||
-                hasActiveWakelock ||
-                (rxBytes + txBytes) > 0L ||
-                (acc.rootEntry?.powerMah ?: 0.0) > 0.01 ||
-                acc.packageName == context.packageName ||
-                runningPackages.contains(acc.packageName)
-
-            if (!hasActivity) return@mapNotNull null
-
-            val bucketLabel = resolveStandbyBucket(acc.packageName)
-
             val estimatedMah = if (acc.rootEntry != null && acc.rootEntry!!.powerMah > 0.0) {
                 acc.rootEntry!!.powerMah
             } else {
@@ -211,6 +263,16 @@ class AppUsageCollector(
                 (fgHours * baseDrainMa * 0.72) + (bgHours * 45.0) + (wlHours * 65.0) + (netMb * 0.045)
             }
 
+            val hasActivity = totalUsageTimeMs >= 1_000L ||
+                acc.foregroundServiceTimeMs >= 1_000L ||
+                (cpuUserMs + cpuSystemMs) >= 500L ||
+                wakelockTimeMs >= 500L ||
+                hasActiveWakelock ||
+                estimatedMah >= 0.05
+
+            if (!hasActivity) return@mapNotNull null
+
+            val bucketLabel = resolveStandbyBucket(acc.packageName)
             val batteryCapacityPct = ((estimatedMah / effectiveBatteryMah) * 100.0)
                 .toFloat().coerceIn(0f, 100f)
 
@@ -254,19 +316,69 @@ class AppUsageCollector(
             .sortedByDescending { it.estimatedMah }
     }
 
-    private fun queryLauncherPackages(): Set<String> {
-        val intent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
-            addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+    /**
+     * Subtracts the unplug baseline snapshot if Android did not automatically reset `dumpsys batterystats`
+     * (e.g. after a partial charge). Automatically clears the baseline if Android DID reset batterystats.
+     */
+    private fun applyUnplugBaselineIfApplicable(
+        current: Map<String, RootUidStats>,
+        sinceMs: Long
+    ): Map<String, RootUidStats> {
+        if (rootBaselineByPkg.isEmpty() || baselineUnpluggedAtMs <= 0L) return current
+        if (abs(baselineUnpluggedAtMs - sinceMs) > 60_000L) return current
+
+        // Detect automatic Android batterystats reset: if total powerMah dropped sharply below baseline, clear baseline
+        val baseTotalMah = rootBaselineByPkg.values.sumOf { it.powerMah }
+        val curTotalMah = current.values.sumOf { it.powerMah }
+        if (baseTotalMah > 5.0 && curTotalMah < baseTotalMah * 0.65) {
+            rootBaselineByPkg.clear()
+            return current
         }
-        return runCatching {
-            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+
+        val adjusted = mutableMapOf<String, RootUidStats>()
+        for ((pkg, cur) in current) {
+            val base = rootBaselineByPkg[pkg]
+            if (base == null) {
+                adjusted[pkg] = cur
             } else {
-                @Suppress("DEPRECATION")
-                packageManager.queryIntentActivities(intent, 0)
+                val dMah = (cur.powerMah - base.powerMah).coerceAtLeast(0.0)
+                val dCpuUser = (cur.cpuUserMs - base.cpuUserMs).coerceAtLeast(0L)
+                val dCpuSys = (cur.cpuSystemMs - base.cpuSystemMs).coerceAtLeast(0L)
+                val dFg = (cur.fgTimeMs - base.fgTimeMs).coerceAtLeast(0L)
+                val dFgCnt = (cur.fgCount - base.fgCount).coerceAtLeast(0)
+                val dFgs = (cur.fgsTimeMs - base.fgsTimeMs).coerceAtLeast(0L)
+                val dWl = (cur.wakelockTimeMs - base.wakelockTimeMs).coerceAtLeast(0L)
+                val dWlCnt = (cur.wakelockCount - base.wakelockCount).coerceAtLeast(0)
+                val dRx = (cur.rxBytes - base.rxBytes).coerceAtLeast(0L)
+                val dTx = (cur.txBytes - base.txBytes).coerceAtLeast(0L)
+
+                if (dMah > 0.01 || dCpuUser > 0L || dCpuSys > 0L || dFg > 0L || dFgs > 0L || dWl > 0L) {
+                    val baseWlByName = base.wakelockDetails.associateBy { it.name }
+                    val dWlDetails = cur.wakelockDetails.mapNotNull { detail ->
+                        val prev = baseWlByName[detail.name]
+                        val deltaMs = (detail.durationMs - (prev?.durationMs ?: 0L)).coerceAtLeast(0L)
+                        val deltaCnt = (detail.count - (prev?.count ?: 0)).coerceAtLeast(0)
+                        if (deltaMs > 0L || deltaCnt > 0) AppWakelockDetail(detail.name, deltaMs, deltaCnt) else null
+                    }.toMutableList()
+
+                    adjusted[pkg] = RootUidStats(
+                        uid = cur.uid,
+                        powerMah = dMah,
+                        cpuUserMs = dCpuUser,
+                        cpuSystemMs = dCpuSys,
+                        fgTimeMs = dFg,
+                        fgCount = dFgCnt,
+                        fgsTimeMs = dFgs,
+                        wakelockTimeMs = dWl,
+                        wakelockCount = dWlCnt,
+                        wakelockDetails = dWlDetails,
+                        rxBytes = dRx,
+                        txBytes = dTx
+                    )
+                }
             }
-            resolved.mapNotNull { it.activityInfo?.packageName }.toSet()
-        }.getOrDefault(emptySet())
+        }
+        return adjusted
     }
 
     private fun resolveApplicationInfo(pkg: String): ApplicationInfo? = runCatching {
@@ -291,6 +403,9 @@ class AppUsageCollector(
         }
     }
 
+    /**
+     * Parses `dumpsys batterystats --checkin` strictly for `l` (since last charge / unplug) records.
+     */
     private suspend fun parseRootBatteryStatsCheckin(): Map<String, RootUidStats> {
         val res = rootShell.execSu("dumpsys batterystats --checkin", timeoutMs = 5000L)
         if (!res.isSuccess || res.stdout.isBlank()) return emptyMap()
@@ -302,16 +417,22 @@ class AppUsageCollector(
             val cols = line.split(',')
             if (cols.size < 5) return@forEach
             val uid = cols[1].toIntOrNull() ?: return@forEach
+            val category = cols[2]
             val section = cols[3]
 
-            when (section) {
-                "uid" -> {
-                    val mappedUid = cols.getOrNull(4)?.toIntOrNull() ?: uid
-                    val pkg = cols.getOrNull(5)?.trim().orEmpty()
-                    if (pkg.isNotBlank() && !uidToPackage.containsKey(mappedUid)) {
-                        uidToPackage[mappedUid] = pkg
-                    }
+            // UID mappings appear under 'i' (info); per-app battery metrics strictly under 'l' (since last unplugged)
+            if (section == "uid") {
+                val mappedUid = cols.getOrNull(4)?.toIntOrNull() ?: uid
+                val pkg = cols.getOrNull(5)?.trim().orEmpty()
+                if (pkg.isNotBlank() && !uidToPackage.containsKey(mappedUid)) {
+                    uidToPackage[mappedUid] = pkg
                 }
+                return@forEach
+            }
+
+            if (category != "l") return@forEach
+
+            when (section) {
                 "pwi" -> {
                     val label = cols.getOrNull(4).orEmpty()
                     val mah = cols.getOrNull(5)?.toDoubleOrNull() ?: 0.0

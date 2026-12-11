@@ -7,6 +7,8 @@ import com.example.telemetry.AppLogger
 import com.example.telemetry.AppUsageCollector
 import com.example.telemetry.AppUsageTelemetry
 import com.example.telemetry.BatterySnapshot
+import com.example.telemetry.ChargingControlState
+import com.example.telemetry.ChargingController
 import com.example.telemetry.HardwareBatteryProbe
 import com.example.telemetry.KernelProbe
 import com.example.telemetry.KernelSnapshot
@@ -24,6 +26,7 @@ class TelemetryRepository(context: Context) {
     val preferences = TelemetryPreferences(appContext)
 
     val rootShell = RootShellExecutor()
+    val chargingController = ChargingController(rootShell)
     private val batteryProbe = HardwareBatteryProbe(appContext, rootShell)
     private val kernelProbe = KernelProbe(appContext, rootShell)
     private val appUsageCollector = AppUsageCollector(appContext, rootShell)
@@ -88,6 +91,10 @@ class TelemetryRepository(context: Context) {
                 "Session",
                 "Auto-saved $kind session (${completed.startLevel}% -> ${completed.endLevel}%, ${completed.durationMs / 60_000L}m)"
             )
+            // When transitioning from Charging -> Discharging (unplugged), reset App Battery Usage window
+            if (completed.isCharging && !snapshot.isCharging) {
+                onChargerUnplugged(snapshot.timestampMs, useRoot)
+            }
         }
 
         if (persistSample) {
@@ -110,6 +117,11 @@ class TelemetryRepository(context: Context) {
                 val cutoff = snapshot.timestampMs - 24L * 60L * 60L * 1000L
                 sampleDao.pruneOlderThan(cutoff)
             }
+        }
+
+        // Evaluate root charging limit / thermal pause / bypass control
+        runCatching {
+            chargingController.evaluateAutoControl(snapshot, settings, useRoot)
         }
 
         // Evaluate thermal, high-drain, and charge-target alerts
@@ -169,20 +181,59 @@ class TelemetryRepository(context: Context) {
         return granted
     }
 
+    suspend fun onChargerUnplugged(timestampMs: Long, useRoot: Boolean) {
+        preferences.setLastUnpluggedAtMs(timestampMs)
+        appUsageCollector.markUnplugged(timestampMs, useRoot)
+        AppLogger.info("AppUsage", "Phone unplugged — reset app battery usage counters")
+    }
+
     suspend fun collectAppUsage(
+        sinceMs: Long,
         useRoot: Boolean,
         avgCurrentMa: Double,
         batteryCapacityMah: Double,
         activeWakelocks: List<ActiveWakelockInfo>
     ): List<AppUsageTelemetry> = appUsageCollector.collectAppTelemetry(
-        windowMs = 24L * 60L * 60L * 1000L,
+        sinceMs = sinceMs,
         useRoot = useRoot,
         avgDeviceCurrentMa = avgCurrentMa,
         batteryCapacityMah = batteryCapacityMah,
         activeWakelocks = activeWakelocks
     )
 
+    suspend fun probeChargingSwitch(): ChargingControlState =
+        chargingController.probeSwitchNode()
+
+    suspend fun setChargingPausedRoot(paused: Boolean, reason: String): Boolean =
+        chargingController.setChargingPaused(paused, reason)
+
+    suspend fun forceStopAppViaRoot(packageName: String): Boolean {
+        if (!PACKAGE_NAME_REGEX.matches(packageName) || packageName == appContext.packageName) return false
+        val res = rootShell.execSu("am force-stop $packageName", timeoutMs = 3000L)
+        if (res.isSuccess) AppLogger.root("AwakeBlame", "Force-stopped $packageName via root")
+        else AppLogger.warn("AwakeBlame", "Force-stop failed for $packageName (code=${res.exitCode})")
+        return res.isSuccess
+    }
+
+    suspend fun restrictAppBackgroundViaRoot(packageName: String): Boolean {
+        if (!PACKAGE_NAME_REGEX.matches(packageName) || packageName == appContext.packageName) return false
+        val script = """
+            appops set $packageName RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true
+            appops set $packageName RUN_IN_BACKGROUND ignore 2>/dev/null || true
+            am set-standby-bucket $packageName restricted 2>/dev/null || true
+            true
+        """.trimIndent()
+        val res = rootShell.execSu(script, timeoutMs = 3500L)
+        if (res.isSuccess) AppLogger.root("AwakeBlame", "Restricted background activity & standby bucket for $packageName")
+        else AppLogger.warn("AwakeBlame", "Background restrict failed for $packageName (code=${res.exitCode})")
+        return res.isSuccess
+    }
+
     suspend fun clearHistory() {
         sampleDao.clearAll()
+    }
+
+    companion object {
+        private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9._]+$")
     }
 }

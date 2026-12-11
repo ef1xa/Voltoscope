@@ -23,10 +23,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Schedule
@@ -35,10 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,25 +51,21 @@ import com.example.data.BatterySampleEntity
 import com.example.data.BatterySessionEntity
 import com.example.telemetry.AppUsageTelemetry
 import com.example.telemetry.RootState
+import com.example.telemetry.TelemetryInsights
 import com.example.ui.TelemetryUiState
 import com.example.ui.components.AppMonogramAvatar
 import com.example.ui.components.BentoHeaderPill
-import com.example.ui.components.DailyHistoryBarItem
+import com.example.ui.components.ChargerSpeedTesterCard
 import com.example.ui.components.FormatUtils
-import com.example.ui.components.HeroBatteryProjectionChart
 import com.example.ui.components.HeroBatteryRing
-import com.example.ui.components.MiniSparklineCanvas
-import com.example.ui.components.PairedHistoryBarChart
 import com.example.ui.components.ScallopedBadge
+import com.example.ui.components.SevenCycleDrainSummaryCard
 import com.example.ui.components.SoftAccentPill
 import com.example.ui.components.StackedRatioBar
 import com.example.ui.components.TelemetryCard
 import com.example.ui.components.WavyDivider
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTelemetryColors
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -89,6 +80,7 @@ fun LiveDashboardScreen(
     onToggleBgService: () -> Unit,
     onSelectSamplingInterval: (Long) -> Unit,
     onResetChargeSession: () -> Unit,
+    onResetChargerPeak: () -> Unit,
     onOpenAlerts: () -> Unit,
     onOpenAppsTab: () -> Unit,
     onOpenHealthTab: () -> Unit,
@@ -101,7 +93,6 @@ fun LiveDashboardScreen(
     val snap = uiState.liveSnapshot
     val kernel = uiState.kernelSnapshot
     val settings = uiState.settings
-    var showHeroBars by remember { mutableStateOf(false) }
 
     val activeAlertReason = remember(snap, settings) {
         if (!settings.alertsEnabled) null
@@ -128,32 +119,6 @@ fun LiveDashboardScreen(
         fromSessions + activeCharge
     }
 
-    // Build paired 10-day bar chart data from archived sessions
-    val historyBars = remember(sessionHistory) {
-        val dayFmt = SimpleDateFormat("EE", Locale.US)
-        val cal = Calendar.getInstance()
-        cal.set(Calendar.HOUR_OF_DAY, 0)
-        cal.set(Calendar.MINUTE, 0)
-        cal.set(Calendar.SECOND, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-        val dayMs = 86_400_000L
-        val todayStart = cal.timeInMillis
-
-        (9 downTo 0).map { daysAgo ->
-            val start = todayStart - daysAgo * dayMs
-            val end = start + dayMs
-            val daySessions = sessionHistory.filter { it.endTimeMs in start until end }
-            val charged = daySessions.filter { it.isCharging }.sumOf { abs(it.levelDelta) }
-            val discharged = daySessions.filter { !it.isCharging }.sumOf { abs(it.levelDelta) }
-            DailyHistoryBarItem(
-                label = dayFmt.format(Date(start)).take(2),
-                chargedPercent = charged,
-                dischargedPercent = discharged,
-                hasData = daySessions.isNotEmpty()
-            )
-        }
-    }
-
     val topApps = remember(uiState.appUsageList) {
         uiState.appUsageList
             .filter { !it.isSystemApp || it.estimatedMah > 20.0 }
@@ -164,16 +129,15 @@ fun LiveDashboardScreen(
         uiState.appUsageList.sumOf { it.estimatedMah }.coerceAtLeast(snap.sessionMahDelta)
     }
 
-    val currentSparkValues = remember(oscilloscopeSamples, snap.currentMa) {
-        if (oscilloscopeSamples.size >= 2) oscilloscopeSamples.map { abs(it.currentMa) }
-        else listOf(abs(snap.currentMa) * 0.9, abs(snap.currentMa) * 1.05, abs(snap.currentMa))
+    val maxTemp = remember(oscilloscopeSamples, snap.temperatureC) {
+        oscilloscopeSamples.maxOfOrNull { it.temperatureC }?.coerceAtLeast(snap.temperatureC) ?: snap.temperatureC
     }
-    val tempSparkValues = remember(oscilloscopeSamples, snap.temperatureC) {
-        if (oscilloscopeSamples.size >= 2) oscilloscopeSamples.map { it.temperatureC }
-        else listOf(snap.temperatureC - 0.8, snap.temperatureC - 0.3, snap.temperatureC)
+    val minTemp = remember(oscilloscopeSamples, snap.temperatureC) {
+        oscilloscopeSamples.minOfOrNull { it.temperatureC }?.coerceAtMost(snap.temperatureC) ?: snap.temperatureC
     }
-    val maxTemp = remember(tempSparkValues) { tempSparkValues.maxOrNull() ?: snap.temperatureC }
-    val minTemp = remember(tempSparkValues) { tempSparkValues.minOrNull() ?: snap.temperatureC }
+    val sevenCycleSummary = remember(sessionHistory) {
+        TelemetryInsights.computeSevenCycleSummary(sessionHistory)
+    }
 
     val totalDurationMs = snap.totalTimeMs.coerceAtLeast(1L).toFloat()
     val scrOnFrac = (snap.screenOnTimeMs / totalDurationMs).coerceIn(0f, 1f)
@@ -227,7 +191,7 @@ fun LiveDashboardScreen(
             }
         }
 
-        // 1. HERO CARD: Battery info (Ring + Projection Curve + Wavy Divider + Used/Charged)
+        // 1. HERO CARD: Battery info (Ring + Live Telemetry Summary + Used/Charged)
         item(key = "battery_info_hero") {
             TelemetryCard(contentPadding = PaddingValues(18.dp)) {
                 Row(
@@ -249,69 +213,73 @@ fun LiveDashboardScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Chart mode circular buttons aligned right
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(if (!showHeroBars) sem.pillAccent else sem.surfaceElevated)
-                                .testTag("hero_chart_line_toggle")
-                                .clickable { showHeroBars = false },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ShowChart,
-                                contentDescription = "Line chart view",
-                                tint = if (!showHeroBars) sem.onPillAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(if (showHeroBars) sem.pillAccent else sem.surfaceElevated)
-                                .testTag("hero_chart_bar_toggle")
-                                .clickable { showHeroBars = true },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.BarChart,
-                                contentDescription = "Bar chart view",
-                                tint = if (showHeroBars) sem.onPillAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     HeroBatteryRing(
                         levelPercent = snap.levelPercent,
                         isCharging = snap.isCharging,
                         sizeDp = 96.dp
                     )
-                    HeroBatteryProjectionChart(
-                        samples = oscilloscopeSamples,
-                        currentLevel = snap.levelPercent,
-                        isCharging = snap.isCharging,
-                        showBarMode = showHeroBars,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val sign = if (snap.currentMa > 0.5) "+" else ""
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "%s%.0f mA · %s%.2f W",
+                                sign,
+                                snap.currentMa,
+                                sign,
+                                snap.powerWatts
+                            ),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = if (snap.isCharging) sem.emerald else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "%.2f V · %.1f °C · %s",
+                                snap.volts,
+                                snap.temperatureC,
+                                snap.pluggedSource
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = sem.surfaceElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "Active %.1f%%/h · Idle %.1f%%/h",
+                                    snap.activeRatePercentPerHr,
+                                    snap.idleRatePercentPerHr
+                                ),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -397,47 +365,19 @@ fun LiveDashboardScreen(
                             )
                     )
                 }
+            }
+        }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = oscilloscopeSamples.firstOrNull()?.let { FormatUtils.formatTimeMin(it.timestampMs) } ?: "--:--",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "Last 24h",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = oscilloscopeSamples.lastOrNull()?.let { FormatUtils.formatTimeMin(it.timestampMs) } ?: "Now",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    LegendDotItem(
-                        label = if (snap.isCharging) "Charging" else "Discharging",
-                        dotColor = if (snap.isCharging) sem.emerald else sem.pillAccent,
-                        hollow = false
-                    )
-                    LegendDotItem(
-                        label = "Estimated",
-                        dotColor = sem.pillAccent,
-                        hollow = true
-                    )
-                }
+        // 1b. Live Charger & Cable Speed Tester (shown automatically whenever plugged in)
+        if (snap.isCharging || snap.pluggedSource != "Battery") {
+            item(key = "overview_charger_tester") {
+                ChargerSpeedTesterCard(
+                    snapshot = snap,
+                    protocol = kernel.chargerProtocol,
+                    peakWatts = uiState.chargerTestPeakWatts,
+                    peakAmps = uiState.chargerTestPeakAmps,
+                    onResetPeak = onResetChargerPeak
+                )
             }
         }
 
@@ -694,21 +634,21 @@ fun LiveDashboardScreen(
                         SessionBulletRow("Screen on", FormatUtils.formatDuration(snap.screenOnTimeMs), sem.pillAccent)
                         SessionBulletRow("Screen off", FormatUtils.formatDuration(snap.screenOffTimeMs), sem.mutedText)
                         SessionBulletRow("Deep sleep", FormatUtils.formatDuration(snap.deepSleepMs), sem.emerald)
-                        SessionBulletRow("Awake", FormatUtils.formatDuration(snap.awakeTimeMs), sem.crimson)
+                        SessionBulletRow("Awake", FormatUtils.formatDuration(snap.awakeScreenOffMs), sem.crimson)
                     }
                 }
             }
         }
 
-        // 3. SIDE-BY-SIDE LIVE SPARKLINE CARDS: Electric Current (W/V/A/mA) & Temperature (°C)
-        item(key = "live_electrical_sparklines") {
+        // 3. SIDE-BY-SIDE LIVE METRIC CARDS: Electric Current (W/V/A/mA) & Temperature (°C)
+        item(key = "live_electrical_metrics") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Electric Current Card
                 TelemetryCard(
-                    contentPadding = PaddingValues(top = 16.dp, start = 16.dp, end = 16.dp, bottom = 0.dp),
+                    contentPadding = PaddingValues(16.dp),
                     modifier = Modifier
                         .weight(1f)
                         .clickable { onOpenChartsTab() }
@@ -728,7 +668,7 @@ fun LiveDashboardScreen(
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Open waveform charts",
+                            contentDescription = "Open sessions",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)
                         )
@@ -757,30 +697,37 @@ fun LiveDashboardScreen(
                         color = if (snap.isCharging) sem.emerald else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = String.format(
                             Locale.US,
-                            "%.2f W  %.2f V • %.2f A",
+                            "%.2f W · %.2f V",
                             abs(snap.powerWatts),
-                            snap.volts,
-                            abs(snap.amps)
+                            snap.volts
                         ),
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    MiniSparklineCanvas(
-                        values = currentSparkValues,
-                        lineColor = if (snap.isCharging) sem.emerald else MaterialTheme.colorScheme.onSurface
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Avg %.0f mA · %.2f A",
+                            abs(snap.averageCurrentMa),
+                            abs(snap.amps)
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = sem.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 // Battery Temperature Card
                 TelemetryCard(
-                    contentPadding = PaddingValues(top = 16.dp, start = 16.dp, end = 16.dp, bottom = 0.dp),
+                    contentPadding = PaddingValues(16.dp),
                     modifier = Modifier
                         .weight(1f)
                         .clickable { onOpenAlerts() }
@@ -806,51 +753,44 @@ fun LiveDashboardScreen(
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = buildAnnotatedString {
-                                withStyle(
-                                    SpanStyle(
-                                        fontSize = 23.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = JetBrainsMonoFamily
-                                    )
-                                ) {
-                                    append(String.format(Locale.US, "%.1f", snap.temperatureC))
-                                }
-                                withStyle(
-                                    SpanStyle(
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                ) {
-                                    append(" °C")
-                                }
-                            },
-                            color = if (snap.temperatureC >= 40.0) sem.crimson else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = String.format(Locale.US, "⌃ %.1f", maxTemp),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = String.format(Locale.US, "⌄ %.1f", minTemp),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    MiniSparklineCanvas(
-                        values = tempSparkValues,
-                        lineColor = if (snap.temperatureC >= 40.0) sem.crimson else MaterialTheme.colorScheme.onSurface
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 23.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = JetBrainsMonoFamily
+                                )
+                            ) {
+                                append(String.format(Locale.US, "%.1f", snap.temperatureC))
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            ) {
+                                append(" °C")
+                            }
+                        },
+                        color = if (snap.temperatureC >= 40.0) sem.crimson else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = String.format(Locale.US, "Max %.1f° · Min %.1f°", maxTemp, minTemp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "Thermal: ${snap.thermalStatusLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = sem.mutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1093,8 +1033,13 @@ fun LiveDashboardScreen(
             )
         }
 
-        // 6. HISTORY PAIRED BAR CHART CARD (Charged vs Discharged + 3-col inset summary)
-        item(key = "history_bar_card") {
+        // 5b. 7-CYCLE CHARGING & SCREEN-OFF DRAIN SUMMARY
+        item(key = "overview_seven_cycle_summary") {
+            SevenCycleDrainSummaryCard(summary = sevenCycleSummary)
+        }
+
+        // 6. HISTORY SUMMARY CARD (Charged vs Discharged + Sessions)
+        item(key = "history_summary_card") {
             val totalCharged = remember(sessionHistory) {
                 sessionHistory.filter { it.isCharging }.sumOf { abs(it.levelDelta) }
             }
@@ -1115,35 +1060,14 @@ fun LiveDashboardScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     BentoHeaderPill(
-                        label = "Last 10 days",
+                        label = "All sessions",
                         icon = Icons.Outlined.Schedule,
                         showChevron = true,
                         onClick = onOpenChartsTab
                     )
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LegendDotItem("Charged", sem.emerald, hollow = false)
-                    LegendDotItem("Discharged", sem.crimson, hollow = false)
-                    Text(
-                        text = "--- 100%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    LegendDotItem("No data", sem.surfaceHighest, hollow = false)
-                }
-
                 Spacer(modifier = Modifier.height(14.dp))
-
-                PairedHistoryBarChart(items = historyBars)
-
-                Spacer(modifier = Modifier.height(16.dp))
 
                 // Inset 3-column dark charcoal summary box
                 Surface(
@@ -1284,47 +1208,6 @@ fun LiveDashboardScreen(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun LegendDotItem(
-    label: String,
-    dotColor: Color,
-    hollow: Boolean
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        if (hollow) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(Color.Transparent)
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCircle(
-                        color = dotColor,
-                        radius = size.minDimension / 2f - 1.dp.toPx(),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx())
-                    )
-                }
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(dotColor)
-            )
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
     }
 }
 

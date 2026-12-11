@@ -23,6 +23,8 @@ import com.example.telemetry.AppLogger
 import com.example.telemetry.AppSortMode
 import com.example.telemetry.AppUsageTelemetry
 import com.example.telemetry.BatterySnapshot
+import com.example.telemetry.ChargingControlState
+import com.example.telemetry.ChargingController
 import com.example.telemetry.KernelSnapshot
 import com.example.telemetry.RootInfo
 import com.example.telemetry.RootState
@@ -52,7 +54,7 @@ enum class AppDestination(val route: String) {
 
 data class TelemetryUiState(
     val activeTab: AppDestination = AppDestination.LIVE,
-    val analyticsSectionIndex: Int = 0, // 0 = Graphs, 1 = Sessions, 2 = Diagnostics
+    val analyticsSectionIndex: Int = 0, // 0 = Sessions, 1 = Diagnostics
     val systemSectionIndex: Int = 0,    // 0 = General, 1 = Appearance, 2 = App Logger
     val rootInfo: RootInfo = RootInfo(),
     val hasUsageAccess: Boolean = false,
@@ -62,6 +64,9 @@ data class TelemetryUiState(
     val settings: TelemetrySettings = TelemetrySettings(),
     val liveSnapshot: BatterySnapshot = BatterySnapshot(),
     val kernelSnapshot: KernelSnapshot = KernelSnapshot(),
+    val chargingControl: ChargingControlState = ChargingControlState(),
+    val chargerTestPeakWatts: Double = 0.0,
+    val chargerTestPeakAmps: Double = 0.0,
     val appUsageList: List<AppUsageTelemetry> = emptyList(),
     val isRefreshingApps: Boolean = false,
     val isRefreshingKernel: Boolean = false,
@@ -147,6 +152,11 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiState.update { it.copy(isBgServiceRunning = running) }
             }
         }
+        viewModelScope.launch {
+            ChargingController.state.collect { ctrl ->
+                _uiState.update { it.copy(chargingControl = ctrl) }
+            }
+        }
     }
 
     private fun probeRootAndInitialize() {
@@ -169,6 +179,9 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 repository.hasUsageAccess()
             }
             _uiState.update { it.copy(rootInfo = root, hasUsageAccess = usageGranted) }
+            if (root.isGranted) {
+                runCatching { repository.probeChargingSwitch() }
+            }
             refreshKernelNow()
             refreshAppUsageNow()
         }
@@ -176,6 +189,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun startLiveSamplingLoop() {
         viewModelScope.launch {
+            var prevIsCharging: Boolean? = null
             while (isActive) {
                 // Suspend UI sampling loop completely when app is in background (BatteryMonitorService handles background)
                 if (!_isAppInForeground.value) {
@@ -191,11 +205,21 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                             kernelSnapshot = state.kernelSnapshot,
                             fallbackScreenOnBaselineMs = 0L
                         )
-                        _uiState.update {
-                            it.copy(
+                        val justUnplugged = prevIsCharging == true && !snapshot.isCharging
+                        prevIsCharging = snapshot.isCharging
+                        _uiState.update { current ->
+                            val isPlugged = snapshot.isCharging || snapshot.pluggedSource != "Battery"
+                            val nextPeakW = if (isPlugged) maxOf(current.chargerTestPeakWatts, kotlin.math.abs(snapshot.powerWatts)) else 0.0
+                            val nextPeakA = if (isPlugged) maxOf(current.chargerTestPeakAmps, kotlin.math.abs(snapshot.amps)) else 0.0
+                            current.copy(
                                 liveSnapshot = snapshot,
-                                hasUsageAccess = repository.hasUsageAccess()
+                                hasUsageAccess = repository.hasUsageAccess(),
+                                chargerTestPeakWatts = nextPeakW,
+                                chargerTestPeakAmps = nextPeakA
                             )
+                        }
+                        if (justUnplugged) {
+                            refreshAppUsageSilent()
                         }
                         if (state.settings.nativeNotificationEnabled || state.isBgServiceRunning) {
                             BatteryMonitorService.postNativeStatusNotification(
@@ -259,18 +283,20 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun openAnalyticsSection(sectionIndex: Int) {
+        val clamped = sectionIndex.coerceIn(0, 1)
         _uiState.update {
             it.copy(
                 activeTab = AppDestination.CHARTS,
-                analyticsSectionIndex = sectionIndex.coerceIn(0, 2)
+                analyticsSectionIndex = clamped
             )
         }
-        if (sectionIndex == 2) refreshKernelNow()
+        if (clamped == 1) refreshKernelNow()
     }
 
     fun selectAnalyticsSection(sectionIndex: Int) {
-        _uiState.update { it.copy(analyticsSectionIndex = sectionIndex.coerceIn(0, 2)) }
-        if (sectionIndex == 2) refreshKernelNow()
+        val clamped = sectionIndex.coerceIn(0, 1)
+        _uiState.update { it.copy(analyticsSectionIndex = clamped) }
+        if (clamped == 1) refreshKernelNow()
     }
 
     fun selectSystemSection(sectionIndex: Int) {
@@ -578,6 +604,108 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { repository.preferences.setChargeTargetPercent(percent) }
     }
 
+    fun setRootChargeLimitEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.preferences.setRootChargeLimitEnabled(enabled)
+            AppLogger.info("ChargeCtrl", "Root charge limit enabled = $enabled")
+            if (!enabled && _uiState.value.rootInfo.isGranted && !_uiState.value.settings.manualChargePause) {
+                repository.setChargingPausedRoot(false, "Auto limit disabled")
+            }
+            _uiState.update {
+                it.copy(
+                    statusToastMessage = if (enabled) {
+                        "Root charge limit enabled (${_uiState.value.settings.rootChargeLimitPercent}%)"
+                    } else {
+                        "Root charge limit turned off"
+                    }
+                )
+            }
+        }
+    }
+
+    fun setRootChargeLimitPercent(percent: Int) {
+        val clamped = percent.coerceIn(50, 95)
+        viewModelScope.launch { repository.preferences.setRootChargeLimitPercent(clamped) }
+        AppLogger.info("ChargeCtrl", "Root charge limit set to $clamped%")
+    }
+
+    fun setRootThermalChargePauseEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.preferences.setRootThermalChargePauseEnabled(enabled) }
+        AppLogger.info("ChargeCtrl", "Thermal charge pause = $enabled")
+    }
+
+    fun setRootThermalPauseTempC(tempC: Double) {
+        val clamped = tempC.coerceIn(36.0, 48.0)
+        viewModelScope.launch { repository.preferences.setRootThermalPauseTempC(clamped) }
+        AppLogger.info("ChargeCtrl", "Thermal charge pause temp set to ${clamped.toInt()}°C")
+    }
+
+    fun toggleManualChargePause() {
+        viewModelScope.launch {
+            if (!_uiState.value.rootInfo.isGranted) {
+                _uiState.update { it.copy(statusToastMessage = "Root access required to pause/bypass charging") }
+                return@launch
+            }
+            val nextPaused = !_uiState.value.settings.manualChargePause
+            repository.preferences.setManualChargePause(nextPaused)
+            val ok = repository.setChargingPausedRoot(
+                paused = nextPaused,
+                reason = if (nextPaused) "Manual bypass/pause" else "Manual resume"
+            )
+            _uiState.update {
+                it.copy(
+                    statusToastMessage = when {
+                        !ok -> "Charging switch write unsupported on this kernel"
+                        nextPaused -> "Charging paused / bypass active"
+                        else -> "Charging resumed"
+                    }
+                )
+            }
+        }
+    }
+
+    fun resetChargerSpeedPeak() {
+        _uiState.update {
+            it.copy(
+                chargerTestPeakWatts = 0.0,
+                chargerTestPeakAmps = 0.0,
+                statusToastMessage = "Charger peak readout reset"
+            )
+        }
+    }
+
+    fun forceStopAppViaRoot(packageName: String, appLabel: String) {
+        viewModelScope.launch {
+            if (!_uiState.value.rootInfo.isGranted) {
+                _uiState.update { it.copy(statusToastMessage = "Root required to force-stop apps") }
+                return@launch
+            }
+            val ok = repository.forceStopAppViaRoot(packageName)
+            _uiState.update {
+                it.copy(
+                    statusToastMessage = if (ok) "Force-stopped $appLabel" else "Failed to stop $appLabel"
+                )
+            }
+            if (ok) refreshKernelNow()
+        }
+    }
+
+    fun restrictAppBackgroundViaRoot(packageName: String, appLabel: String) {
+        viewModelScope.launch {
+            if (!_uiState.value.rootInfo.isGranted) {
+                _uiState.update { it.copy(statusToastMessage = "Root required to restrict background apps") }
+                return@launch
+            }
+            val ok = repository.restrictAppBackgroundViaRoot(packageName)
+            _uiState.update {
+                it.copy(
+                    statusToastMessage = if (ok) "Restricted background wakeups for $appLabel" else "Failed to restrict $appLabel"
+                )
+            }
+            if (ok) refreshKernelNow()
+        }
+    }
+
     fun clearAlerts() {
         AlertMonitor.clearAlerts()
         AppLogger.info("Alert", "Alert log cleared")
@@ -635,8 +763,19 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         val capacityMah = (state.liveSnapshot.fullChargeCapacityMah
             ?: state.liveSnapshot.designCapacityMah
             ?: 4500).toDouble()
+        val now = System.currentTimeMillis()
+        val persistedUnpluggedMs = runCatching {
+            repository.preferences.settingsFlow.first().lastUnpluggedAtMs
+        }.getOrDefault(state.settings.lastUnpluggedAtMs)
+        val sinceMs = when {
+            persistedUnpluggedMs > 0L -> persistedUnpluggedMs
+            state.liveSnapshot.totalTimeMs > 0L && !state.liveSnapshot.isCharging ->
+                (now - state.liveSnapshot.totalTimeMs).coerceAtLeast(now - 7L * 86_400_000L)
+            else -> now - 86_400_000L
+        }
         runCatching {
             val apps = repository.collectAppUsage(
+                sinceMs = sinceMs,
                 useRoot = useRoot,
                 avgCurrentMa = state.liveSnapshot.averageCurrentMa,
                 batteryCapacityMah = capacityMah,
