@@ -388,6 +388,20 @@ class BatteryMonitorService : Service() {
             }
         }
 
+        /**
+         * Rich saturated card background colors for Android's full-width setColorized(true)
+         * foreground notification, guaranteeing high contrast for crisp white text at all SoC levels.
+         */
+        fun colorizedCardColorForLevel(levelPercent: Int): Int {
+            return when (levelPercent.coerceIn(0, 100)) {
+                in 0..15 -> 0xFF8A151B.toInt()   // Deep crimson
+                in 16..30 -> 0xFF8C3010.toInt()  // Deep burnt orange
+                in 31..55 -> 0xFF78490A.toInt()  // Deep warm amber
+                in 56..79 -> 0xFF14532D.toInt()  // Deep forest green
+                else -> 0xFF065E2A.toInt()       // Rich emerald green
+            }
+        }
+
         fun start(context: Context) {
             val intent = Intent(context, BatteryMonitorService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -779,23 +793,27 @@ class BatteryMonitorService : Service() {
                 )
             }
 
-            val socColor = socColorForLevel(snapshot.levelPercent)
-            val cardBgRes = cardBackgroundForLevel(snapshot.levelPercent)
-            val socPillBitmap = createSocPillBitmap(snapshot.levelPercent, snapshot.isCharging)
+            val cardColor = colorizedCardColorForLevel(snapshot.levelPercent)
             val display = preformatted ?: formatMetricsDisplay(snapshot, settings)
             val bodySp = settings.notificationFontSizeSp.coerceIn(10, 20).toFloat()
-            val headerSp = (bodySp + 0.5f).coerceAtMost(20.5f)
+            val headerSp = (bodySp + 2f).coerceAtMost(22f)
             val ratesSp = (bodySp - 0.5f).coerceAtLeast(9.5f)
+            val bolt = if (snapshot.isCharging) "⚡" else ""
+            val headline = "${snapshot.levelPercent}%$bolt · ${display.rowNow}"
 
             val fullCardViews = RemoteViews(context.packageName, R.layout.notification_battery_expanded).apply {
-                setInt(R.id.notif_card_root, "setBackgroundResource", cardBgRes)
-                setImageViewBitmap(R.id.notif_soc_pill_img, socPillBitmap)
-
-                setTextViewText(R.id.notif_row_now, display.rowNow)
+                setTextViewText(R.id.notif_row_now, headline)
                 setTextViewTextSize(R.id.notif_row_now, TypedValue.COMPLEX_UNIT_SP, headerSp)
 
                 setTextViewText(R.id.notif_row_rates, display.rowRates)
                 setTextViewTextSize(R.id.notif_row_rates, TypedValue.COMPLEX_UNIT_SP, ratesSp)
+
+                setProgressBar(
+                    R.id.notif_battery_progress,
+                    100,
+                    snapshot.levelPercent.coerceIn(0, 100),
+                    false
+                )
 
                 val bodyIds = intArrayOf(
                     R.id.notif_label_unplugged, R.id.notif_unplugged_time, R.id.notif_unplugged_pct, R.id.notif_unplugged_mah,
@@ -835,12 +853,17 @@ class BatteryMonitorService : Service() {
                 NotificationCompat.VISIBILITY_SECRET
             }
 
-            // Full-width dark bordered card passed to content, bigContent, and headsUp slots
-            // so the notification stays expanded all the time with zero collapsed stub.
+            // Full screen-wide colorized Foreground Service notification (OctoApp style):
+            // SystemUI paints the entire notification card in cardColor while our transparent
+            // DecoratedCustomViewStyle layout renders crisp white text, battery progress bar,
+            // and 5 aligned rows directly on top with zero nested card chrome.
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(createStatusBarIcon(snapshot.levelPercent, snapshot.isCharging))
-                .setColor(socColor)
-                .setStyle(null)
+                .setColor(cardColor)
+                .setColorized(true)
+                .setContentTitle(headline)
+                .setContentText(display.rowRates)
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
                 .setCustomContentView(fullCardViews)
                 .setCustomBigContentView(fullCardViews)
                 .setCustomHeadsUpContentView(fullCardViews)

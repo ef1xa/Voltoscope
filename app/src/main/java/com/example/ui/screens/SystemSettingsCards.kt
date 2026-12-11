@@ -280,91 +280,67 @@ fun NativeNotificationCard(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // Live 6-row Lockscreen & Shade Notification Preview
-        val socColor = androidx.compose.ui.graphics.Color(
-            com.example.service.BatteryMonitorService.socColorForLevel(liveSnapshot.levelPercent)
+        // Live Colorized Shade & Lockscreen Notification Preview (OctoApp style)
+        val colorizedBg = androidx.compose.ui.graphics.Color(
+            com.example.service.BatteryMonitorService.colorizedCardColorForLevel(liveSnapshot.levelPercent)
         )
+        val previewBolt = if (liveSnapshot.isCharging) "⚡" else ""
+        val previewHeadline = "${liveSnapshot.levelPercent}%$previewBolt · ${display.rowNow}"
+        val previewProgress = (liveSnapshot.levelPercent / 100f).coerceIn(0f, 1f)
+
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = sem.surfaceElevated,
-            border = BorderStroke(1.dp, socColor.copy(alpha = 0.45f)),
+            shape = RoundedCornerShape(20.dp),
+            color = colorizedBg,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Mini SoC battery badge matching left notification icon
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = socColor.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, socColor.copy(alpha = 0.7f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(10.dp)
-                                    .height(20.dp)
-                                    .clip(RoundedCornerShape(2.5.dp))
-                                    .border(1.5.dp, socColor, RoundedCornerShape(2.5.dp))
-                                    .padding(1.5.dp),
-                                contentAlignment = Alignment.BottomCenter
-                            ) {
-                                val fillFraction = (liveSnapshot.levelPercent / 100f).coerceIn(0.05f, 1f)
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height((16f * fillFraction).dp)
-                                        .clip(RoundedCornerShape(1.dp))
-                                        .background(socColor)
-                                )
-                            }
-                            Text(
-                                text = "${liveSnapshot.levelPercent}%",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = socColor
-                            )
-                        }
-                    }
+                Text(
+                    text = "VoltScope",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f)
+                )
+                Text(
+                    text = previewHeadline,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = androidx.compose.ui.graphics.Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = display.rowRates,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.90f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = display.rowNow,
-                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFamily),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = display.rowRates,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                // Crisp white horizontal battery progress bar
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 2.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.30f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(previewProgress)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(androidx.compose.ui.graphics.Color.White)
+                    )
                 }
 
-                HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
-
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    NotificationPreviewRow("Unplugged", display.unpluggedTime, display.unpluggedPct, display.unpluggedMah, sem.cyan)
-                    NotificationPreviewRow("Screen on", display.screenOnTime, display.screenOnPct, display.screenOnMah, MaterialTheme.colorScheme.onSurface)
-                    NotificationPreviewRow("Screen off", display.screenOffTime, display.screenOffPct, display.screenOffMah, sem.violet)
-                    NotificationPreviewRow("Deep sleep", display.deepSleepTime, display.deepSleepPct, display.deepSleepMah, sem.emerald)
-                    NotificationPreviewRow("Awake", display.awakeTime, display.awakePct, display.awakeMah, sem.amber)
+                    NotificationPreviewRow("Unplugged", display.unpluggedTime, display.unpluggedPct, display.unpluggedMah, androidx.compose.ui.graphics.Color(0xFFE0F2FE))
+                    NotificationPreviewRow("Screen on", display.screenOnTime, display.screenOnPct, display.screenOnMah, androidx.compose.ui.graphics.Color.White)
+                    NotificationPreviewRow("Screen off", display.screenOffTime, display.screenOffPct, display.screenOffMah, androidx.compose.ui.graphics.Color(0xFFE2E8F0))
+                    NotificationPreviewRow("Deep sleep", display.deepSleepTime, display.deepSleepPct, display.deepSleepMah, androidx.compose.ui.graphics.Color(0xFFA7F3D0))
+                    NotificationPreviewRow("Awake", display.awakeTime, display.awakePct, display.awakeMah, androidx.compose.ui.graphics.Color(0xFFFDE68A))
                 }
             }
         }
@@ -459,25 +435,26 @@ private fun NotificationPreviewRow(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = accent,
-            modifier = Modifier.weight(1.1f)
+            modifier = Modifier.weight(1.18f)
         )
         Text(
             text = timeText,
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f)
+            color = androidx.compose.ui.graphics.Color.White,
+            modifier = Modifier.weight(0.98f)
         )
         Text(
             text = pctText,
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(0.7f)
+            color = androidx.compose.ui.graphics.Color.White,
+            modifier = Modifier.weight(0.80f)
         )
         Text(
             text = mahText,
             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(0.95f)
+            color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.85f),
+            textAlign = androidx.compose.ui.text.style.TextAlign.End,
+            modifier = Modifier.weight(1.04f)
         )
     }
 }
