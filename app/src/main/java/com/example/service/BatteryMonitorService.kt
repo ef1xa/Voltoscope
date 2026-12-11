@@ -55,6 +55,7 @@ import java.util.Locale
 
 data class NotificationMetricsDisplay(
     val rowNow: String,
+    val etaText: String,
     val rowRates: String,
     val activeRateText: String,
     val idleRateText: String,
@@ -505,6 +506,7 @@ class BatteryMonitorService : Service() {
                 append(settings.accentPreset).append('|')
                 append(settings.amoledPureBlack).append('|')
                 append(display.rowNow).append('|')
+                append(if (settings.notifShowEta) display.etaText else "").append('|')
                 append(display.activeRateText).append('|')
                 append(display.idleRateText).append('|')
                 append(display.unpluggedTime).append(display.unpluggedPct).append(display.unpluggedMah).append('|')
@@ -551,21 +553,17 @@ class BatteryMonitorService : Service() {
                 if (settings.notifShowTempVoltage) {
                     add(String.format(Locale.US, "%.1f°C", snapshot.temperatureC))
                 }
-                if (settings.notifShowEta) {
-                    add(etaText)
-                }
             }
             val rowNow = if (nowParts.isNotEmpty()) {
                 nowParts.joinToString(" · ")
             } else {
                 String.format(
                     Locale.US,
-                    "%s%.0f mA · %.2f W · %.1f°C · %s",
+                    "%s%.0f mA · %.2f W · %.1f°C",
                     sign,
                     snapshot.currentMa,
                     snapshot.powerWatts,
-                    snapshot.temperatureC,
-                    etaText
+                    snapshot.temperatureC
                 )
             }
 
@@ -578,6 +576,7 @@ class BatteryMonitorService : Service() {
 
             return NotificationMetricsDisplay(
                 rowNow = rowNow,
+                etaText = etaText,
                 rowRates = rowRates,
                 activeRateText = activeRateText,
                 idleRateText = idleRateText,
@@ -806,7 +805,11 @@ class BatteryMonitorService : Service() {
             val headerSp = (bodySp + 2f).coerceAtMost(22f)
             val ratesSp = (bodySp - 0.5f).coerceAtLeast(9.5f)
             val bolt = if (snapshot.isCharging) "⚡" else ""
-            val batteryHeaderText = "${snapshot.levelPercent}%$bolt"
+            val batteryHeaderText = if (settings.notifShowEta) {
+                "${snapshot.levelPercent}%$bolt · ${display.etaText}"
+            } else {
+                "${snapshot.levelPercent}%$bolt"
+            }
             val headline = display.rowNow
 
             val fullCardViews = RemoteViews(context.packageName, R.layout.notification_battery_expanded).apply {

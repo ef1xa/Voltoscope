@@ -331,7 +331,11 @@ fun NativeNotificationCard(
         // Live Colorized Shade & Lockscreen Notification Preview matching active app theme
         val colorizedBg = MaterialTheme.colorScheme.surface
         val previewBolt = if (liveSnapshot.isCharging) "⚡" else ""
-        val previewHeader = "VoltScope · ${liveSnapshot.levelPercent}%$previewBolt"
+        val previewHeader = if (settings.notifShowEta) {
+            "VoltScope · ${liveSnapshot.levelPercent}%$previewBolt · ${display.etaText}"
+        } else {
+            "VoltScope · ${liveSnapshot.levelPercent}%$previewBolt"
+        }
         val previewHeadline = display.rowNow
         val previewProgress = (liveSnapshot.levelPercent / 100f).coerceIn(0f, 1f)
 
