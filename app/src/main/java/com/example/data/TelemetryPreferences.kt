@@ -319,7 +319,7 @@ class TelemetryPreferences(private val context: Context) {
     }
 
     suspend fun setHighDrainThresholdMa(drainMa: Double) {
-        context.telemetryDataStore.edit { it[Keys.HIGH_DRAIN_THRESHOLD_MA] = drainMa.coerceIn(300.0, 3500.0) }
+        context.telemetryDataStore.edit { it[Keys.HIGH_DRAIN_THRESHOLD_MA] = drainMa.coerceIn(300.0, 8000.0) }
     }
 
     suspend fun setChargeTargetEnabled(enabled: Boolean) {

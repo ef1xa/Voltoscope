@@ -27,6 +27,8 @@ import com.example.telemetry.AppUsageTelemetry
 import com.example.telemetry.BatterySnapshot
 import com.example.telemetry.ChargingControlState
 import com.example.telemetry.ChargingController
+import com.example.telemetry.ChipsetPowerSpec
+import com.example.telemetry.DevicePowerSpecProbe
 import com.example.telemetry.KernelSnapshot
 import com.example.telemetry.RootInfo
 import com.example.telemetry.RootState
@@ -65,6 +67,7 @@ data class TelemetryUiState(
     val isBgServiceRunning: Boolean = false,
     val settings: TelemetrySettings = TelemetrySettings(),
     val liveSnapshot: BatterySnapshot = BatterySnapshot(),
+    val chipsetPowerSpec: ChipsetPowerSpec = DevicePowerSpecProbe.detect(),
     val kernelSnapshot: KernelSnapshot = KernelSnapshot(),
     val chargingControl: ChargingControlState = ChargingControlState(),
     val chargerTestPeakWatts: Double = 0.0,
@@ -244,8 +247,15 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                             val isPlugged = snapshot.isCharging || snapshot.pluggedSource != "Battery"
                             val nextPeakW = if (isPlugged) maxOf(current.chargerTestPeakWatts, kotlin.math.abs(snapshot.powerWatts)) else 0.0
                             val nextPeakA = if (isPlugged) maxOf(current.chargerTestPeakAmps, kotlin.math.abs(snapshot.amps)) else 0.0
+                            val detectedDualCell = snapshot.voltageMv in 6000..11_000
+                            val nextSpec = if (snapshot.voltageMv > 0 && detectedDualCell != current.chipsetPowerSpec.isDualCell) {
+                                DevicePowerSpecProbe.detect(snapshot.voltageMv)
+                            } else {
+                                current.chipsetPowerSpec
+                            }
                             current.copy(
                                 liveSnapshot = snapshot,
+                                chipsetPowerSpec = nextSpec,
                                 hasUsageAccess = repository.hasUsageAccess(),
                                 chargerTestPeakWatts = nextPeakW,
                                 chargerTestPeakAmps = nextPeakA
@@ -663,7 +673,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setHighDrainThresholdMa(drainMa: Double) {
-        val clamped = drainMa.coerceIn(300.0, 3500.0)
+        val clamped = drainMa.coerceIn(300.0, 8000.0)
         _uiState.update { it.copy(settings = it.settings.copy(highDrainThresholdMa = clamped)) }
         viewModelScope.launch { repository.preferences.setHighDrainThresholdMa(clamped) }
         AppLogger.info("Alert", "High drain alert threshold set to ${clamped.toInt()} mA")
