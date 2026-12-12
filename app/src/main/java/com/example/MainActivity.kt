@@ -91,6 +91,7 @@ import com.example.ui.screens.BatteryHealthScreen
 import com.example.ui.screens.ChartsLabScreen
 import com.example.ui.screens.KernelRootScreen
 import com.example.ui.screens.LiveDashboardScreen
+import com.example.ui.screens.SessionDetailScreen
 import com.example.ui.theme.LocalTelemetryColors
 import com.example.ui.theme.VoltScopeTheme
 import com.example.ui.theme.isThemeDark
@@ -336,7 +337,12 @@ private fun VoltScopeAppContent(
         Unit
     }
 
-    BackHandler(enabled = uiState.activeTab != AppDestination.LIVE && uiState.inspectedApp == null && !uiState.showAlertsPanel) {
+    BackHandler(
+        enabled = uiState.activeTab != AppDestination.LIVE &&
+            uiState.inspectedApp == null &&
+            uiState.inspectedSession == null &&
+            !uiState.showAlertsPanel
+    ) {
         viewModel.selectTab(AppDestination.LIVE)
     }
 
@@ -352,6 +358,7 @@ private fun VoltScopeAppContent(
 
     val topBarTitle = when {
         uiState.showAlertsPanel -> "Battery Alerts"
+        uiState.inspectedSession != null -> if (uiState.inspectedSession?.isCharging == true) "Charging Graph" else "Discharge Graph"
         uiState.inspectedApp != null -> uiState.inspectedApp?.appName ?: "App Details"
         uiState.activeTab == AppDestination.LIVE -> stringResource(R.string.app_name)
         uiState.activeTab == AppDestination.APPS -> "App Usage"
@@ -556,18 +563,32 @@ private fun VoltScopeAppContent(
                                     onRefreshDiagnostics = viewModel::refreshKernelNow,
                                     onResetChargerPeak = viewModel::resetChargerSpeedPeak
                                 )
-                                AppDestination.CHARTS -> ChartsLabScreen(
-                                    uiState = uiState,
-                                    sessionHistory = sessionHistory,
-                                    onSelectAnalyticsSection = viewModel::selectAnalyticsSection,
-                                    onSelectSessionFilter = viewModel::setSessionFilterMode,
-                                    onDeleteSession = viewModel::deleteSession,
-                                    onClearSessionHistory = viewModel::clearSessionHistory,
-                                    onRefreshKernel = viewModel::refreshKernelNow,
-                                    onForceStopApp = viewModel::forceStopAppViaRoot,
-                                    onRestrictAppBg = viewModel::restrictAppBackgroundViaRoot,
-                                    onOpenAppSettings = openAppSystemSettings
-                                )
+                                AppDestination.CHARTS -> {
+                                    val inspectedSession = uiState.inspectedSession
+                                    if (inspectedSession != null) {
+                                        SessionDetailScreen(
+                                            session = inspectedSession,
+                                            samples = uiState.inspectedSessionSamples,
+                                            isLoading = uiState.isLoadingSessionSamples,
+                                            onClose = { viewModel.inspectSession(null) }
+                                        )
+                                    } else {
+                                        ChartsLabScreen(
+                                            uiState = uiState,
+                                            sessionHistory = sessionHistory,
+                                            onSelectAnalyticsSection = viewModel::selectAnalyticsSection,
+                                            onSelectSessionFilter = viewModel::setSessionFilterMode,
+                                            onSelectSession = viewModel::inspectSession,
+                                            onSaveActiveSessionNow = viewModel::resetChargeSession,
+                                            onDeleteSession = viewModel::deleteSession,
+                                            onClearSessionHistory = viewModel::clearSessionHistory,
+                                            onRefreshKernel = viewModel::refreshKernelNow,
+                                            onForceStopApp = viewModel::forceStopAppViaRoot,
+                                            onRestrictAppBg = viewModel::restrictAppBackgroundViaRoot,
+                                            onOpenAppSettings = openAppSystemSettings
+                                        )
+                                    }
+                                }
                                 AppDestination.KERNEL -> KernelRootScreen(
                                     uiState = uiState,
                                     appLogs = appLogs,

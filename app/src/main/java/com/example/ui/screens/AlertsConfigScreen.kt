@@ -43,6 +43,10 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -480,6 +484,13 @@ fun AlertsConfigScreen(
 
         // 3. Safety Threshold Rules Card (Heat + Drain)
         item(key = "alerts_thresholds") {
+            var thermalSliderValue by remember(settings.thermalThresholdC) {
+                mutableFloatStateOf(settings.thermalThresholdC.toFloat())
+            }
+            var highDrainSliderValue by remember(settings.highDrainThresholdMa) {
+                mutableFloatStateOf(settings.highDrainThresholdMa.toFloat())
+            }
+
             TelemetryCard {
                 // Temperature Alert
                 Row(
@@ -496,14 +507,14 @@ fun AlertsConfigScreen(
                         Column {
                             Text("Temperature Warning", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = "Notify above ${settings.thermalThresholdC.toInt()}°C (now ${FormatUtils.formatTemp(snap.temperatureC)})",
+                                text = "Notify above ${thermalSliderValue.roundToInt()}°C (now ${FormatUtils.formatTemp(snap.temperatureC)})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                     Text(
-                        text = "${settings.thermalThresholdC.toInt()}°C",
+                        text = "${thermalSliderValue.roundToInt()}°C",
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.Bold
@@ -513,8 +524,9 @@ fun AlertsConfigScreen(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Slider(
-                    value = settings.thermalThresholdC.toFloat(),
-                    onValueChange = { onThermalThresholdChange(it.roundToInt().toDouble()) },
+                    value = thermalSliderValue,
+                    onValueChange = { thermalSliderValue = it.roundToInt().toFloat() },
+                    onValueChangeFinished = { onThermalThresholdChange(thermalSliderValue.roundToInt().toDouble()) },
                     valueRange = 34f..55f,
                     steps = 20,
                     enabled = settings.alertsEnabled,
@@ -531,6 +543,7 @@ fun AlertsConfigScreen(
 
                 // High Drain Alert
                 val liveDrainMa = if (!snap.isCharging) abs(snap.currentMa) else 0.0
+                val snappedDrainMa = ((highDrainSliderValue / 50f).roundToInt() * 50).coerceIn(300, 3500)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -545,14 +558,14 @@ fun AlertsConfigScreen(
                         Column {
                             Text("High Drain Warning", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = String.format(Locale.US, "Notify above %.0f mA (now %.0f mA)", settings.highDrainThresholdMa, liveDrainMa),
+                                text = String.format(Locale.US, "Notify above %d mA (now %.0f mA)", snappedDrainMa, liveDrainMa),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                     Text(
-                        text = "${settings.highDrainThresholdMa.toInt()} mA",
+                        text = "$snappedDrainMa mA",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.Bold
@@ -562,9 +575,14 @@ fun AlertsConfigScreen(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
                 Slider(
-                    value = settings.highDrainThresholdMa.toFloat(),
-                    onValueChange = { onHighDrainThresholdChange(((it / 50f).roundToInt() * 50).toDouble()) },
+                    value = highDrainSliderValue.coerceIn(300f, 3500f),
+                    onValueChange = { highDrainSliderValue = (((it / 50f).roundToInt() * 50).coerceIn(300, 3500)).toFloat() },
+                    onValueChangeFinished = {
+                        val finalMa = (((highDrainSliderValue / 50f).roundToInt() * 50).coerceIn(300, 3500)).toDouble()
+                        onHighDrainThresholdChange(finalMa)
+                    },
                     valueRange = 300f..3500f,
+                    steps = 63,
                     enabled = settings.alertsEnabled,
                     colors = SliderDefaults.colors(
                         thumbColor = sem.cyan,

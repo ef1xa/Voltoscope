@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
@@ -25,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,6 +60,8 @@ fun ChartsLabScreen(
     sessionHistory: List<BatterySessionEntity>,
     onSelectAnalyticsSection: (Int) -> Unit,
     onSelectSessionFilter: (SessionFilterMode) -> Unit,
+    onSelectSession: (BatterySessionEntity) -> Unit,
+    onSaveActiveSessionNow: () -> Unit,
     onDeleteSession: (Long) -> Unit,
     onClearSessionHistory: () -> Unit,
     onRefreshKernel: () -> Unit,
@@ -141,7 +147,25 @@ fun ChartsLabScreen(
                     }
                 }
 
-                if (filteredSessions.isEmpty()) {
+                val visibleActiveSession = uiState.activeSession?.takeIf { active ->
+                    when (uiState.sessionFilterMode) {
+                        SessionFilterMode.ALL -> true
+                        SessionFilterMode.CHARGING -> active.isCharging
+                        SessionFilterMode.DISCHARGING -> !active.isCharging
+                    }
+                }
+
+                if (visibleActiveSession != null) {
+                    item(key = "active_live_session_card") {
+                        ActiveSessionCard(
+                            session = visibleActiveSession,
+                            onClick = { onSelectSession(visibleActiveSession) },
+                            onSaveNow = onSaveActiveSessionNow
+                        )
+                    }
+                }
+
+                if (filteredSessions.isEmpty() && visibleActiveSession == null) {
                     item(key = "session_history_empty") {
                         TelemetryCard {
                             Column(
@@ -164,7 +188,7 @@ fun ChartsLabScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Sessions are created automatically whenever you plug in or unplug your charger.",
+                                    text = "Sessions are checkpointed automatically across restarts and archived whenever you plug in or unplug.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -175,6 +199,7 @@ fun ChartsLabScreen(
                     items(items = filteredSessions, key = { it.id }) { session ->
                         SessionHistoryCard(
                             session = session,
+                            onClick = { onSelectSession(session) },
                             onDelete = { onDeleteSession(session.id) }
                         )
                     }
@@ -200,15 +225,161 @@ fun ChartsLabScreen(
 }
 
 @Composable
+private fun ActiveSessionCard(
+    session: BatterySessionEntity,
+    onClick: () -> Unit,
+    onSaveNow: () -> Unit
+) {
+    val sem = LocalTelemetryColors.current
+    val accent = if (session.isCharging) sem.emerald else sem.cyan
+    val deltaSign = if (session.levelDelta > 0) "+" else ""
+
+    TelemetryCard(
+        accentGlow = accent,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .testTag("active_live_session_card")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StatusPillBadge(
+                label = if (session.isCharging) {
+                    "LIVE • Charging • ${session.pluggedSource}"
+                } else {
+                    "LIVE • Discharging"
+                },
+                color = accent
+            )
+            Text(
+                text = "${FormatUtils.formatDateTimeShort(session.startTimeMs)} – Now",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            Column {
+                Text(
+                    text = "${session.startLevel}% → ${session.endLevel}% ($deltaSign${session.levelDelta}%)",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = accent
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${FormatUtils.formatMah(session.mahDelta)} • ${FormatUtils.formatRatePercentPerHr(session.ratePercentPerHr)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = String.format(Locale.US, "Peak %.2f W", session.peakPowerWatts),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        "%.2f A • Max %.1f°C",
+                        session.peakAmps,
+                        session.maxTempC
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (session.maxTempC >= 42.0) sem.crimson else sem.amber
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(sem.surfaceElevated.copy(alpha = 0.65f))
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SessionTimeCol("Total", FormatUtils.formatDuration(session.durationMs), MaterialTheme.colorScheme.onSurface)
+            SessionTimeCol("Screen On", FormatUtils.formatDuration(session.screenOnMs), sem.cyan)
+            SessionTimeCol("Screen Off", FormatUtils.formatDuration(session.screenOffMs), MaterialTheme.colorScheme.onSurfaceVariant)
+            SessionTimeCol("Deep Sleep", FormatUtils.formatDuration(session.deepSleepMs), sem.emerald)
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = onSaveNow,
+                modifier = Modifier.testTag("save_active_session_now_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.BookmarkAdd,
+                    contentDescription = "Save current session to history",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.size(4.dp))
+                Text(
+                    text = "Save now",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ShowChart,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.size(4.dp))
+                Text(
+                    text = "Tap for live graph",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SessionHistoryCard(
     session: BatterySessionEntity,
+    onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
     val accent = if (session.isCharging) sem.emerald else sem.cyan
     val deltaSign = if (session.levelDelta > 0) "+" else ""
 
-    TelemetryCard(accentGlow = accent) {
+    TelemetryCard(
+        accentGlow = accent,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .testTag("session_history_card_${session.id}")
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -303,6 +474,26 @@ private fun SessionHistoryCard(
             SessionTimeCol("Screen On", FormatUtils.formatDuration(session.screenOnMs), sem.cyan)
             SessionTimeCol("Screen Off", FormatUtils.formatDuration(session.screenOffMs), MaterialTheme.colorScheme.onSurfaceVariant)
             SessionTimeCol("Deep Sleep", FormatUtils.formatDuration(session.deepSleepMs), sem.emerald)
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ShowChart,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.size(4.dp))
+            Text(
+                text = "Tap for detailed graph",
+                style = MaterialTheme.typography.labelSmall,
+                color = accent
+            )
         }
     }
 }

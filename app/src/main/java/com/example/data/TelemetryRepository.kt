@@ -15,6 +15,9 @@ import com.example.telemetry.KernelSnapshot
 import com.example.telemetry.RootInfo
 import com.example.telemetry.RootShellExecutor
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 
 class TelemetryRepository(context: Context) {
@@ -38,6 +41,9 @@ class TelemetryRepository(context: Context) {
     @Volatile
     private var lastUnplugResetAtMs: Long = 0L
 
+    private val _activeSessionFlow = MutableStateFlow<BatterySessionEntity?>(null)
+    val activeSessionFlow: StateFlow<BatterySessionEntity?> = _activeSessionFlow.asStateFlow()
+
     fun observeSamplesSince(sinceMs: Long): Flow<List<BatterySampleEntity>> =
         sampleDao.observeSamplesSince(sinceMs)
 
@@ -49,17 +55,66 @@ class TelemetryRepository(context: Context) {
     fun observeSessionHistory(limit: Int = 60): Flow<List<BatterySessionEntity>> =
         sessionDao.observeRecentSessions(limit)
 
+    suspend fun getSamplesInRange(startMs: Long, endMs: Long): List<BatterySampleEntity> =
+        sampleDao.getSamplesInRange(startMs, endMs)
+
     suspend fun probeRoot(): RootInfo = rootShell.probeRootAccess()
 
     fun hasUsageAccess(): Boolean = appUsageCollector.hasUsageStatsPermission()
 
     suspend fun archiveAndResetChargeSession(): Boolean {
         val archived = batteryProbe.archiveAndResetSession()
+        _activeSessionFlow.value = null
         if (archived != null) {
             sessionDao.insertSession(archived)
             return true
         }
         return false
+    }
+
+    /**
+     * Synchronously commits the in-progress session checkpoint to flash storage.
+     * Safe to invoke directly inside shutdown/destroy callbacks.
+     */
+    fun flushActiveSessionCheckpointSync(): Boolean {
+        val cp = batteryProbe.flushActiveSessionCheckpoint(synchronous = true)
+        return cp != null
+    }
+
+    /**
+     * Persists both the active session checkpoint (sync commit) and a final live sample
+     * to Room right before the phone restarts or powers off.
+     */
+    suspend fun flushSessionAndSampleForShutdown(reason: String) {
+        val cp = batteryProbe.flushActiveSessionCheckpoint(synchronous = true)
+        val snap = batteryProbe.getLastSnapshot()
+        if (snap != null && (snap.timestampMs - lastPersistedSampleAtMs) >= 1_000L) {
+            lastPersistedSampleAtMs = snap.timestampMs
+            runCatching {
+                sampleDao.insertSample(
+                    BatterySampleEntity(
+                        timestampMs = snap.timestampMs,
+                        currentMa = snap.currentMa,
+                        powerWatts = snap.powerWatts,
+                        voltageMv = snap.voltageMv,
+                        temperatureC = snap.temperatureC,
+                        levelPercent = snap.levelPercent,
+                        isCharging = snap.isCharging,
+                        isScreenOn = snap.isScreenOn,
+                        deepSleepPercent = snap.deepSleepPercent,
+                        avgCpuMhz = 0,
+                        activeWakelockCount = 0
+                    )
+                )
+            }
+        }
+        if (cp != null) {
+            val kind = if (cp.isCharging) "Charging" else "Discharging"
+            AppLogger.info(
+                "Session",
+                "Saved active $kind session before $reason (${cp.startLevel}% -> ${cp.lastLevel}%)"
+            )
+        }
     }
 
     suspend fun deleteSession(id: Long) {
@@ -77,6 +132,13 @@ class TelemetryRepository(context: Context) {
         fallbackScreenOnBaselineMs: Long = 0L,
         persistSample: Boolean = true
     ): BatterySnapshot {
+        val activeTargets = buildList {
+            add(100)
+            if (settings.rootChargeLimitEnabled) add(settings.rootChargeLimitPercent)
+            if (settings.chargeTargetEnabled) add(settings.chargeTargetPercent)
+        }
+        val chargeStopTargetPercent = activeTargets.min().coerceIn(50, 100)
+
         val result = batteryProbe.sample(
             useRoot = useRoot,
             rootScreenOnMs = kernelSnapshot.rootScreenOnMs,
@@ -86,9 +148,11 @@ class TelemetryRepository(context: Context) {
             rootScreenOffUptimeMs = kernelSnapshot.rootScreenOffUptimeMs,
             rootScreenOnDischargeMah = kernelSnapshot.rootScreenOnDischargeMah,
             rootScreenOffDischargeMah = kernelSnapshot.rootScreenOffDischargeMah,
-            fallbackScreenOnBaselineMs = fallbackScreenOnBaselineMs
+            fallbackScreenOnBaselineMs = fallbackScreenOnBaselineMs,
+            chargeStopTargetPercent = chargeStopTargetPercent
         )
         val snapshot = result.snapshot
+        _activeSessionFlow.value = result.activeSession
         if (result.completedSession != null) {
             sessionDao.insertSession(result.completedSession)
             val completed = result.completedSession
@@ -122,7 +186,7 @@ class TelemetryRepository(context: Context) {
             sampleDao.insertSample(entity)
             if (snapshot.timestampMs - lastPruneAtMs >= 5L * 60L * 1000L) {
                 lastPruneAtMs = snapshot.timestampMs
-                val cutoff = snapshot.timestampMs - 24L * 60L * 60L * 1000L
+                val cutoff = snapshot.timestampMs - 7L * 24L * 60L * 60L * 1000L
                 sampleDao.pruneOlderThan(cutoff)
             }
         }

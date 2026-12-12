@@ -9,6 +9,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import com.example.data.ActiveSessionCheckpoint
+import com.example.data.ActiveSessionCheckpointStore
 import com.example.data.BatterySessionEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,7 +18,8 @@ import kotlin.math.abs
 
 data class BatterySampleOutput(
     val snapshot: BatterySnapshot,
-    val completedSession: BatterySessionEntity? = null
+    val completedSession: BatterySessionEntity? = null,
+    val activeSession: BatterySessionEntity? = null
 )
 
 /**
@@ -39,6 +42,8 @@ class HardwareBatteryProbe(
     private var lastTotalRxBytes: Long = -1L
     private var lastTotalTxBytes: Long = -1L
 
+    private val checkpointStore = ActiveSessionCheckpointStore(context)
+
     // Real-time Charging / Discharging Session Tracker
     private var sessionInitialized = false
     private var sessionCharging = false
@@ -46,7 +51,7 @@ class HardwareBatteryProbe(
     private var sessionStartTimeMs = 0L
     private var sessionStartLevel = 0
     private var sessionStartChargeMah = 0.0
-    private var sessionStartDeepSleepMs = 0L
+    private var sessionAccumulatedDeepSleepMs = 0L
     private var sessionIntegratedMah = 0.0
     private var sessionScreenOnMs = 0L
     private var sessionPeakWatts = 0.0
@@ -56,10 +61,14 @@ class HardwareBatteryProbe(
     private var sessionTempSum = 0.0
     private var sessionMaxTempC = 0.0
     private var sessionSampleCount = 0
+    private var chargeCompletedAtMs: Long? = null
     private var lastSampleTimeMs = 0L
     private var lastSnapshot: BatterySnapshot? = null
     private var prevChargeCounterMah = 0.0
     private var prevDeepSleepMs = 0L
+    private var lastCheckpointSavedAtMs = 0L
+    private var lastCheckpointSavedLevel = -1
+    private var lastCheckpointSavedCompletedAt: Long? = null
 
     // Sticky per-source unit detection (true = microamps, false/null = milliamps)
     @Volatile private var bmUnitIsMicroAmps: Boolean? = null
@@ -103,6 +112,7 @@ class HardwareBatteryProbe(
             buildSessionEntity(prev, minDurationMs = 5_000L)
         } else null
         sessionInitialized = false
+        sessionAccumulatedDeepSleepMs = 0L
         sessionIntegratedMah = 0.0
         sessionScreenOnMs = 0L
         sessionPeakWatts = 0.0
@@ -112,6 +122,11 @@ class HardwareBatteryProbe(
         sessionTempSum = 0.0
         sessionMaxTempC = 0.0
         sessionSampleCount = 0
+        chargeCompletedAtMs = null
+        lastCheckpointSavedAtMs = 0L
+        lastCheckpointSavedLevel = -1
+        lastCheckpointSavedCompletedAt = null
+        checkpointStore.clear(synchronous = true)
         liveScreenOnMah = 0.0
         liveScreenOnTrackedMs = 0L
         liveDeepSleepMah = 0.0
@@ -127,21 +142,145 @@ class HardwareBatteryProbe(
         return archived
     }
 
-    private fun buildSessionEntity(endSnap: BatterySnapshot, minDurationMs: Long): BatterySessionEntity? {
-        val endTime = endSnap.timestampMs
-        val durationMs = (endTime - sessionStartTimeMs).coerceAtLeast(0L)
-        if (durationMs < minDurationMs || sessionSampleCount == 0) return null
+    /**
+     * Synchronously flushes the active session checkpoint to disk (called on device shutdown,
+     * service destroy, or backgrounding) so no live session data is lost on restart.
+     */
+    fun flushActiveSessionCheckpoint(synchronous: Boolean = true): ActiveSessionCheckpoint? {
+        val snap = lastSnapshot ?: return null
+        if (!sessionInitialized || sessionStartTimeMs <= 0L) return null
+        val cp = buildCheckpoint(
+            nowMs = snap.timestampMs.coerceAtLeast(sessionStartTimeMs),
+            levelPercent = snap.levelPercent,
+            chargeCounterMah = snap.chargeCounterMah
+        )
+        checkpointStore.save(cp, synchronous = synchronous)
+        lastCheckpointSavedAtMs = cp.lastUpdateTimeMs
+        lastCheckpointSavedLevel = cp.lastLevel
+        lastCheckpointSavedCompletedAt = cp.chargeCompletedAtMs
+        return cp
+    }
 
+    fun getLastSnapshot(): BatterySnapshot? = lastSnapshot
+
+    private fun buildCheckpoint(
+        nowMs: Long,
+        levelPercent: Int,
+        chargeCounterMah: Double
+    ): ActiveSessionCheckpoint = ActiveSessionCheckpoint(
+        isCharging = sessionCharging,
+        pluggedSource = sessionPluggedSource,
+        startTimeMs = sessionStartTimeMs,
+        lastUpdateTimeMs = nowMs.coerceAtLeast(sessionStartTimeMs),
+        startLevel = sessionStartLevel,
+        lastLevel = levelPercent,
+        startChargeMah = sessionStartChargeMah,
+        lastChargeMah = chargeCounterMah,
+        accumulatedDeepSleepMs = sessionAccumulatedDeepSleepMs,
+        integratedMah = sessionIntegratedMah,
+        screenOnMs = sessionScreenOnMs,
+        peakWatts = sessionPeakWatts,
+        peakAmps = sessionPeakAmps,
+        powerSum = sessionPowerSum,
+        currentSum = sessionCurrentSum,
+        tempSum = sessionTempSum,
+        maxTempC = sessionMaxTempC,
+        sampleCount = sessionSampleCount.coerceAtLeast(1),
+        chargeCompletedAtMs = chargeCompletedAtMs,
+        bootCount = checkpointStore.currentBootCount()
+    )
+
+    private fun maybePersistCheckpoint(
+        nowMs: Long,
+        levelPercent: Int,
+        chargeCounterMah: Double,
+        forceSync: Boolean = false
+    ) {
+        if (!sessionInitialized || sessionStartTimeMs <= 0L) return
+        val shouldPersist = forceSync ||
+            levelPercent != lastCheckpointSavedLevel ||
+            chargeCompletedAtMs != lastCheckpointSavedCompletedAt ||
+            (nowMs - lastCheckpointSavedAtMs) >= 15_000L
+        if (!shouldPersist) return
+
+        val cp = buildCheckpoint(nowMs, levelPercent, chargeCounterMah)
+        checkpointStore.save(cp, synchronous = forceSync)
+        lastCheckpointSavedAtMs = nowMs
+        lastCheckpointSavedLevel = levelPercent
+        lastCheckpointSavedCompletedAt = chargeCompletedAtMs
+    }
+
+    private fun buildLiveSessionEntity(snap: BatterySnapshot): BatterySessionEntity? {
+        if (!sessionInitialized || sessionStartTimeMs <= 0L || sessionSampleCount <= 0) return null
+        val endTime = if (sessionCharging && chargeCompletedAtMs != null) {
+            chargeCompletedAtMs!!
+        } else {
+            snap.timestampMs.coerceAtLeast(sessionStartTimeMs)
+        }
+        val durationMs = (endTime - sessionStartTimeMs).coerceAtLeast(0L)
+        val levelDelta = snap.levelPercent - sessionStartLevel
         val count = sessionSampleCount.coerceAtLeast(1)
-        val deepSleepDelta = (endSnap.deepSleepMs - sessionStartDeepSleepMs).coerceAtLeast(0L)
-            .coerceAtMost(durationMs)
         val screenOn = sessionScreenOnMs.coerceIn(0L, durationMs)
         val screenOff = (durationMs - screenOn).coerceAtLeast(0L)
+        val deepSleep = sessionAccumulatedDeepSleepMs.coerceIn(0L, screenOff)
+        val counterDelta = if (snap.chargeCounterMah > 0.0 && sessionStartChargeMah > 0.0) {
+            abs(snap.chargeCounterMah - sessionStartChargeMah)
+        } else 0.0
+        val mahDelta = if (counterDelta >= 1.0) counterDelta else sessionIntegratedMah
+        val computedRate = if (durationMs >= 30_000L && abs(levelDelta) >= 1) {
+            levelDelta.toDouble() / (durationMs / 3_600_000.0)
+        } else {
+            snap.sessionRatePercentPerHr
+        }
+        return BatterySessionEntity(
+            id = ActiveSessionCheckpointStore.ACTIVE_SESSION_ID,
+            isCharging = sessionCharging,
+            pluggedSource = sessionPluggedSource,
+            startTimeMs = sessionStartTimeMs,
+            endTimeMs = endTime,
+            durationMs = durationMs,
+            startLevel = sessionStartLevel,
+            endLevel = snap.levelPercent,
+            levelDelta = levelDelta,
+            mahDelta = mahDelta,
+            screenOnMs = screenOn,
+            screenOffMs = screenOff,
+            deepSleepMs = deepSleep,
+            avgPowerWatts = sessionPowerSum / count,
+            peakPowerWatts = sessionPeakWatts,
+            avgCurrentMa = sessionCurrentSum / count,
+            peakAmps = sessionPeakAmps,
+            avgTempC = sessionTempSum / count,
+            maxTempC = sessionMaxTempC,
+            ratePercentPerHr = computedRate
+        )
+    }
+
+    private fun buildSessionEntity(endSnap: BatterySnapshot, minDurationMs: Long): BatterySessionEntity? {
+        val endTime = if (sessionCharging && chargeCompletedAtMs != null) {
+            chargeCompletedAtMs!!
+        } else {
+            endSnap.timestampMs
+        }
+        val durationMs = (endTime - sessionStartTimeMs).coerceAtLeast(0L)
         val levelDelta = endSnap.levelPercent - sessionStartLevel
+        if (sessionSampleCount == 0) return null
+        if (durationMs < minDurationMs && abs(levelDelta) < 1) return null
+        if (durationMs < 20_000L) return null
+
+        val count = sessionSampleCount.coerceAtLeast(1)
+        val screenOn = sessionScreenOnMs.coerceIn(0L, durationMs)
+        val screenOff = (durationMs - screenOn).coerceAtLeast(0L)
+        val deepSleepDelta = sessionAccumulatedDeepSleepMs.coerceIn(0L, screenOff)
         val counterDelta = if (endSnap.chargeCounterMah > 0.0 && sessionStartChargeMah > 0.0) {
             abs(endSnap.chargeCounterMah - sessionStartChargeMah)
         } else 0.0
         val mahDelta = if (counterDelta >= 1.0) counterDelta else sessionIntegratedMah
+        val computedRate = if (durationMs >= 30_000L && abs(levelDelta) >= 1) {
+            levelDelta.toDouble() / (durationMs / 3_600_000.0)
+        } else {
+            endSnap.sessionRatePercentPerHr
+        }
 
         return BatterySessionEntity(
             isCharging = sessionCharging,
@@ -162,7 +301,7 @@ class HardwareBatteryProbe(
             peakAmps = sessionPeakAmps,
             avgTempC = sessionTempSum / count,
             maxTempC = sessionMaxTempC,
-            ratePercentPerHr = endSnap.sessionRatePercentPerHr
+            ratePercentPerHr = computedRate
         )
     }
 
@@ -175,7 +314,8 @@ class HardwareBatteryProbe(
         rootScreenOffUptimeMs: Long? = null,
         rootScreenOnDischargeMah: Double? = null,
         rootScreenOffDischargeMah: Double? = null,
-        fallbackScreenOnBaselineMs: Long = 0L
+        fallbackScreenOnBaselineMs: Long = 0L,
+        chargeStopTargetPercent: Int = 100
     ): BatterySampleOutput = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -466,11 +606,77 @@ class HardwareBatteryProbe(
             .coerceAtLeast(500.0)
 
         // Update Active Charging / Discharging Session & archive automatically on plug state change
+        val effectiveChargeStopTarget = chargeStopTargetPercent.coerceIn(50, 100)
+        val reachedChargeStop = isCharging && (
+            isFull ||
+                levelPercent >= effectiveChargeStopTarget ||
+                (isNotChargingWhilePlugged && levelPercent >= (effectiveChargeStopTarget - 1))
+            )
+
         var completedSession: BatterySessionEntity? = null
+        var restoredFromCheckpoint = false
+        if (!sessionInitialized) {
+            val saved = checkpointStore.load()
+            if (saved != null) {
+                val currentBoot = checkpointStore.currentBootCount()
+                val deviceRebooted = saved.bootCount >= 0 && currentBoot >= 0 && currentBoot != saved.bootCount
+                val gapMs = (now - saved.lastUpdateTimeMs).coerceAtLeast(0L)
+                val samePowerState = saved.isCharging == isCharging
+                val levelConsistent = if (isCharging) {
+                    levelPercent >= saved.lastLevel - 5
+                } else {
+                    levelPercent <= saved.lastLevel + 5
+                }
+                val withinResumeWindow = gapMs <= 36L * 3_600_000L && saved.startTimeMs <= now
+
+                if (samePowerState && levelConsistent && withinResumeWindow) {
+                    sessionInitialized = true
+                    sessionCharging = saved.isCharging
+                    sessionPluggedSource = if (isCharging) pluggedSource else saved.pluggedSource
+                    sessionStartTimeMs = saved.startTimeMs
+                    sessionStartLevel = saved.startLevel
+                    sessionStartChargeMah = saved.startChargeMah
+                    sessionAccumulatedDeepSleepMs = saved.accumulatedDeepSleepMs
+                    sessionIntegratedMah = saved.integratedMah
+                    sessionScreenOnMs = saved.screenOnMs
+                    sessionPeakWatts = maxOf(saved.peakWatts, abs(powerWatts))
+                    sessionPeakAmps = maxOf(saved.peakAmps, abs(amps))
+                    sessionPowerSum = saved.powerSum
+                    sessionCurrentSum = saved.currentSum
+                    sessionTempSum = saved.tempSum
+                    sessionMaxTempC = maxOf(saved.maxTempC, temperatureC)
+                    sessionSampleCount = saved.sampleCount
+                    chargeCompletedAtMs = saved.chargeCompletedAtMs ?: if (reachedChargeStop) now else null
+                    prevChargeCounterMah = chargeCounterMah
+                    prevDeepSleepMs = deepSleepMs
+                    lastSampleTimeMs = now
+                    restoredFromCheckpoint = true
+                    val kind = if (isCharging) "Charging" else "Discharging"
+                    val elapsedMin = ((now - saved.startTimeMs) / 60_000L).coerceAtLeast(0L)
+                    val cause = if (deviceRebooted) "after phone restart" else "after app restart"
+                    AppLogger.info(
+                        "Session",
+                        "Restored active $kind session $cause (${saved.startLevel}% -> $levelPercent%, ${elapsedMin}m)"
+                    )
+                    maybePersistCheckpoint(now, levelPercent, chargeCounterMah, forceSync = true)
+                } else {
+                    completedSession = saved.toArchivedSessionEntity(minDurationMs = 20_000L)
+                    if (completedSession != null) {
+                        val kind = if (saved.isCharging) "Charging" else "Discharging"
+                        AppLogger.info(
+                            "Session",
+                            "Recovered pre-restart $kind session (${saved.startLevel}% -> ${saved.lastLevel}%, ${completedSession.durationMs / 60_000L}m)"
+                        )
+                    }
+                    checkpointStore.clear(synchronous = true)
+                }
+            }
+        }
+
         if (!sessionInitialized || isUnplugTransition || isPlugTransition) {
             val wasInitialized = sessionInitialized
             if (wasInitialized && lastSnapshot != null) {
-                completedSession = buildSessionEntity(lastSnapshot!!, minDurationMs = 10_000L)
+                completedSession = buildSessionEntity(lastSnapshot!!, minDurationMs = 60_000L)
                 val transitionLabel = if (isCharging) {
                     "Charger connected ($pluggedSource) — started new charging session at $levelPercent%"
                 } else {
@@ -484,7 +690,7 @@ class HardwareBatteryProbe(
             sessionStartTimeMs = now
             sessionStartLevel = levelPercent
             sessionStartChargeMah = chargeCounterMah
-            sessionStartDeepSleepMs = deepSleepMs
+            sessionAccumulatedDeepSleepMs = 0L
             sessionIntegratedMah = 0.0
             sessionScreenOnMs = 0L
             sessionPeakWatts = abs(powerWatts)
@@ -494,6 +700,7 @@ class HardwareBatteryProbe(
             sessionTempSum = temperatureC
             sessionMaxTempC = temperatureC
             sessionSampleCount = 1
+            chargeCompletedAtMs = if (reachedChargeStop) now else null
             if (!isCharging) {
                 // Fresh unplug or initial discharge session
                 liveScreenOnMah = 0.0
@@ -510,25 +717,45 @@ class HardwareBatteryProbe(
             prevChargeCounterMah = chargeCounterMah
             prevDeepSleepMs = deepSleepMs
             lastSampleTimeMs = now
-        } else {
-            val integratedStepMah = abs(currentMa) * (sampleDtMs / 3_600_000.0)
-            sessionIntegratedMah += integratedStepMah
-            if (isScreenOn) sessionScreenOnMs += sampleDtMs
-            if (abs(powerWatts) > sessionPeakWatts) sessionPeakWatts = abs(powerWatts)
-            if (abs(amps) > sessionPeakAmps) sessionPeakAmps = abs(amps)
-            if (temperatureC > sessionMaxTempC) sessionMaxTempC = temperatureC
-            sessionPowerSum += powerWatts
-            sessionCurrentSum += currentMa
-            sessionTempSum += temperatureC
-            sessionSampleCount++
+            maybePersistCheckpoint(now, levelPercent, chargeCounterMah, forceSync = true)
+        } else if (!restoredFromCheckpoint) {
+            if (isCharging && reachedChargeStop && chargeCompletedAtMs == null) {
+                chargeCompletedAtMs = now
+                val chargedMin = ((now - sessionStartTimeMs) / 60_000L).coerceAtLeast(0L)
+                AppLogger.info(
+                    "Session",
+                    "Charge target reached ($levelPercent%) — stopped charging timer at ${chargedMin}m"
+                )
+            } else if (isCharging && !reachedChargeStop && !isNotChargingWhilePlugged &&
+                chargeCompletedAtMs != null && levelPercent <= effectiveChargeStopTarget - 3
+            ) {
+                // Battery dropped well below target while still plugged in — resume counting
+                chargeCompletedAtMs = null
+            }
+
+            val isChargeTimerFrozen = isCharging && chargeCompletedAtMs != null
+            val deepSleepDeltaMs = (deepSleepMs - prevDeepSleepMs).coerceAtLeast(0L).coerceAtMost(rawWallDtMs)
+            if (!isChargeTimerFrozen) {
+                val integratedStepMah = abs(currentMa) * (sampleDtMs / 3_600_000.0)
+                sessionIntegratedMah += integratedStepMah
+                if (isScreenOn) sessionScreenOnMs += sampleDtMs
+                sessionAccumulatedDeepSleepMs += deepSleepDeltaMs
+                if (abs(powerWatts) > sessionPeakWatts) sessionPeakWatts = abs(powerWatts)
+                if (abs(amps) > sessionPeakAmps) sessionPeakAmps = abs(amps)
+                if (temperatureC > sessionMaxTempC) sessionMaxTempC = temperatureC
+                sessionPowerSum += powerWatts
+                sessionCurrentSum += currentMa
+                sessionTempSum += temperatureC
+                sessionSampleCount++
+            }
 
             // Attribute live discharge energy into Screen On vs Screen Off (Deep Sleep + Awake)
             if (!isCharging && rawWallDtMs > 0L) {
+                val integratedStepMah = abs(currentMa) * (sampleDtMs / 3_600_000.0)
                 val hardwareDropMah = if (prevChargeCounterMah > 0.0 && chargeCounterMah > 0.0) {
                     (prevChargeCounterMah - chargeCounterMah).takeIf { it in 0.02..(effectiveCapacity * 0.25) }
                 } else null
                 val stepMah = hardwareDropMah ?: integratedStepMah
-                val deepSleepDeltaMs = (deepSleepMs - prevDeepSleepMs).coerceIn(0L, rawWallDtMs)
 
                 if (isScreenOn && deepSleepDeltaMs < rawWallDtMs / 2L) {
                     liveScreenOnMah += stepMah
@@ -552,6 +779,7 @@ class HardwareBatteryProbe(
             prevChargeCounterMah = chargeCounterMah
             prevDeepSleepMs = deepSleepMs
             lastSampleTimeMs = now
+            maybePersistCheckpoint(now, levelPercent, chargeCounterMah, forceSync = false)
         }
 
         // Compute Screen On / Screen Off / Deep Sleep / Awake consumption since last unplugged
@@ -637,7 +865,8 @@ class HardwareBatteryProbe(
             else -> 0.0
         }.coerceIn(0.0, 50.0)
 
-        val sessionElapsedMs = (now - sessionStartTimeMs).coerceAtLeast(0L)
+        val effectiveSessionEndMs = if (isCharging && chargeCompletedAtMs != null) chargeCompletedAtMs!! else now
+        val sessionElapsedMs = (effectiveSessionEndMs - sessionStartTimeMs).coerceAtLeast(0L)
         val sessionLevelDelta = levelPercent - sessionStartLevel
         val counterDelta = if (chargeCounterMah > 0.0 && sessionStartChargeMah > 0.0) {
             abs(chargeCounterMah - sessionStartChargeMah)
@@ -766,7 +995,12 @@ class HardwareBatteryProbe(
             fromRootSysfs = fromRootSysfs
         )
         lastSnapshot = snapshot
-        BatterySampleOutput(snapshot = snapshot, completedSession = completedSession)
+        val liveSession = buildLiveSessionEntity(snapshot)
+        BatterySampleOutput(
+            snapshot = snapshot,
+            completedSession = completedSession,
+            activeSession = liveSession
+        )
     }
 
     /**

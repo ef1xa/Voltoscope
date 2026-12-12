@@ -143,6 +143,14 @@ class BatteryMonitorService : Service() {
                         }
                     }
                 }
+                Intent.ACTION_SHUTDOWN,
+                ACTION_QUICKBOOT_POWEROFF,
+                ACTION_HTC_QUICKBOOT_POWEROFF -> {
+                    repository.flushActiveSessionCheckpointSync()
+                    serviceScope.launch {
+                        repository.flushSessionAndSampleForShutdown("device restart/shutdown")
+                    }
+                }
             }
         }
     }
@@ -159,6 +167,9 @@ class BatteryMonitorService : Service() {
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_SHUTDOWN)
+            addAction(ACTION_QUICKBOOT_POWEROFF)
+            addAction(ACTION_HTC_QUICKBOOT_POWEROFF)
         }
         ContextCompat.registerReceiver(this, screenStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
@@ -224,7 +235,7 @@ class BatteryMonitorService : Service() {
 
             while (isActive) {
                 val settings = runCatching { repository.preferences.settingsFlow.first() }.getOrNull()
-                    ?: TelemetrySettings()
+                    ?: lastSettings
                 lastSettings = settings
                 val now = System.currentTimeMillis()
 
@@ -238,11 +249,9 @@ class BatteryMonitorService : Service() {
                 val isMilestoneCheck = pendingMilestoneCheck
                 if (isMilestoneCheck) pendingMilestoneCheck = false
 
-                // While screen is off (and not a plug/unplug transition or 1% milestone tick), suspend cleanly
+                // While screen is off (and not a plug/unplug transition or 1% battery step), suspend cleanly
                 // until ACTION_SCREEN_ON, ACTION_POWER_*, or a battery % step so VoltScope adds near-zero Awake time.
-                val needsScreenOffMilestoneTick = isMilestoneCheck &&
-                    (settings.alertsEnabled || settings.rootChargeLimitEnabled)
-                if (!screenOn && !forcePowerSample && !needsScreenOffMilestoneTick) {
+                if (!screenOn && !forcePowerSample && !isMilestoneCheck) {
                     wakeSignal.receive()
                     continue
                 }
@@ -288,7 +297,7 @@ class BatteryMonitorService : Service() {
                 if (shouldUseRootThisTick) lastRootSysfsMs = now
 
                 val dbCadenceMs = settings.samplingIntervalMs.coerceAtLeast(2_000L)
-                val shouldPersistDb = forcePowerSample || (screenOn && (now - lastDbPersistMs) >= dbCadenceMs)
+                val shouldPersistDb = forcePowerSample || isMilestoneCheck || (screenOn && (now - lastDbPersistMs) >= dbCadenceMs)
                 if (shouldPersistDb) lastDbPersistMs = now
 
                 val effectiveSnapshot = runCatching {
@@ -338,7 +347,13 @@ class BatteryMonitorService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        runCatching { repository.flushActiveSessionCheckpointSync() }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        runCatching { repository.flushActiveSessionCheckpointSync() }
         _isRunning.value = false
         lastPostedSignature = null
         VoltScopeTileService.requestUpdate(this)
@@ -358,6 +373,8 @@ class BatteryMonitorService : Service() {
         private const val NOTIFICATION_ID = 4109
         const val ACTION_STOP = "com.example.service.ACTION_STOP_MONITOR"
         const val ACTION_REPOST_NOTIFICATION = "com.example.service.ACTION_REPOST_NOTIFICATION"
+        private const val ACTION_QUICKBOOT_POWEROFF = "android.intent.action.QUICKBOOT_POWEROFF"
+        private const val ACTION_HTC_QUICKBOOT_POWEROFF = "com.htc.intent.action.QUICKBOOT_POWEROFF"
 
         @Volatile
         private var lastSnapshot: BatterySnapshot? = null

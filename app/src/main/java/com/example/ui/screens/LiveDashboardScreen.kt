@@ -597,13 +597,13 @@ fun LiveDashboardScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Text(
-                        text = "Total time",
+                        text = if (snap.isCharging) "Charge time" else "Total time",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = FormatUtils.formatDuration(snap.totalTimeMs),
+                        text = FormatUtils.formatDuration(if (snap.isCharging) snap.sessionElapsedMs else snap.totalTimeMs),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.SemiBold

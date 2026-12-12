@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ActiveSessionCheckpointStore
 import com.example.data.AlertFeedbackMode
 import com.example.data.AppAccentPreset
 import com.example.data.AppCardCornerStyle
@@ -77,6 +78,10 @@ data class TelemetryUiState(
     val appSortMode: AppSortMode = AppSortMode.POWER,
     val appSearchQuery: String = "",
     val inspectedApp: AppUsageTelemetry? = null,
+    val activeSession: BatterySessionEntity? = null,
+    val inspectedSession: BatterySessionEntity? = null,
+    val inspectedSessionSamples: List<BatterySampleEntity> = emptyList(),
+    val isLoadingSessionSamples: Boolean = false,
     val showAlertsPanel: Boolean = false,
     val totalSamplesLogged: Int = 0,
     val statusToastMessage: String? = null
@@ -92,6 +97,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _timeframeFlow = MutableStateFlow(TelemetryTimeframe.LIVE_1M)
     private val _isAppInForeground = MutableStateFlow(true)
+    private val _settingsLoaded = MutableStateFlow(false)
     private var didAutoStartService = false
 
     val liveOscilloscopeSamples: StateFlow<List<BatterySampleEntity>> =
@@ -136,6 +142,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             repository.preferences.settingsFlow.collect { settings ->
                 AppLogger.setEnabled(settings.appLoggerEnabled)
                 _uiState.update { it.copy(settings = settings) }
+                _settingsLoaded.value = true
                 if (!didAutoStartService) {
                     didAutoStartService = true
                     if ((settings.keepAliveBackground || settings.nativeNotificationEnabled) &&
@@ -159,6 +166,24 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             ChargingController.state.collect { ctrl ->
                 _uiState.update { it.copy(chargingControl = ctrl) }
+            }
+        }
+        viewModelScope.launch {
+            repository.activeSessionFlow.collect { active ->
+                _uiState.update { current ->
+                    val updatedInspected = if (
+                        active != null &&
+                        current.inspectedSession?.id == ActiveSessionCheckpointStore.ACTIVE_SESSION_ID
+                    ) {
+                        active
+                    } else {
+                        current.inspectedSession
+                    }
+                    current.copy(
+                        activeSession = active,
+                        inspectedSession = updatedInspected
+                    )
+                }
             }
         }
     }
@@ -194,6 +219,9 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun startLiveSamplingLoop() {
         viewModelScope.launch {
+            // Wait until persisted user thresholds/settings load from DataStore so tick #1
+            // never evaluates alerts against default 1200 mA / 42°C fallbacks.
+            _settingsLoaded.first { it }
             var prevIsCharging: Boolean? = null
             while (isActive) {
                 // Suspend UI sampling loop completely when app is in background (BatteryMonitorService handles background)
@@ -272,6 +300,9 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     fun setAppInForeground(inForeground: Boolean) {
         val changed = _isAppInForeground.value != inForeground
         _isAppInForeground.value = inForeground
+        if (!inForeground) {
+            runCatching { repository.flushActiveSessionCheckpointSync() }
+        }
         if (changed) {
             AppLogger.info(
                 "Power",
@@ -281,8 +312,13 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    override fun onCleared() {
+        runCatching { repository.flushActiveSessionCheckpointSync() }
+        super.onCleared()
+    }
+
     fun selectTab(tab: AppDestination) {
-        _uiState.update { it.copy(activeTab = tab) }
+        _uiState.update { it.copy(activeTab = tab, inspectedSession = null) }
         when (tab) {
             AppDestination.APPS -> refreshAppUsageNow()
             AppDestination.HEALTH, AppDestination.CHARTS -> refreshKernelNow()
@@ -615,37 +651,50 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setAlertsEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(settings = it.settings.copy(alertsEnabled = enabled)) }
         viewModelScope.launch { repository.preferences.setAlertsEnabled(enabled) }
     }
 
     fun setThermalThresholdC(tempC: Double) {
-        viewModelScope.launch { repository.preferences.setThermalThresholdC(tempC) }
+        val clamped = tempC.coerceIn(34.0, 55.0)
+        _uiState.update { it.copy(settings = it.settings.copy(thermalThresholdC = clamped)) }
+        viewModelScope.launch { repository.preferences.setThermalThresholdC(clamped) }
+        AppLogger.info("Alert", "Thermal alert threshold set to ${clamped.toInt()}°C")
     }
 
     fun setHighDrainThresholdMa(drainMa: Double) {
-        viewModelScope.launch { repository.preferences.setHighDrainThresholdMa(drainMa) }
+        val clamped = drainMa.coerceIn(300.0, 3500.0)
+        _uiState.update { it.copy(settings = it.settings.copy(highDrainThresholdMa = clamped)) }
+        viewModelScope.launch { repository.preferences.setHighDrainThresholdMa(clamped) }
+        AppLogger.info("Alert", "High drain alert threshold set to ${clamped.toInt()} mA")
     }
 
     fun setChargeTargetEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(settings = it.settings.copy(chargeTargetEnabled = enabled)) }
         viewModelScope.launch { repository.preferences.setChargeTargetEnabled(enabled) }
     }
 
     fun setChargeTargetPercent(percent: Int) {
-        viewModelScope.launch { repository.preferences.setChargeTargetPercent(percent) }
+        val clamped = percent.coerceIn(50, 95)
+        _uiState.update { it.copy(settings = it.settings.copy(chargeTargetPercent = clamped)) }
+        viewModelScope.launch { repository.preferences.setChargeTargetPercent(clamped) }
     }
 
     fun setFullChargeAlertEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(settings = it.settings.copy(fullChargeAlertEnabled = enabled)) }
         viewModelScope.launch { repository.preferences.setFullChargeAlertEnabled(enabled) }
         AppLogger.info("Alert", "100% full-charge milestone ${if (enabled) "enabled" else "disabled"}")
     }
 
     fun setLowBatteryAlertEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(settings = it.settings.copy(lowBatteryAlertEnabled = enabled)) }
         viewModelScope.launch { repository.preferences.setLowBatteryAlertEnabled(enabled) }
         AppLogger.info("Alert", "Low-battery milestone ${if (enabled) "enabled" else "disabled"}")
     }
 
     fun setLowBatteryThresholdPercent(percent: Int) {
         val clamped = percent.coerceIn(5, 35)
+        _uiState.update { it.copy(settings = it.settings.copy(lowBatteryThresholdPercent = clamped)) }
         viewModelScope.launch { repository.preferences.setLowBatteryThresholdPercent(clamped) }
     }
 
@@ -797,7 +846,54 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun deleteSession(id: Long) {
+        if (_uiState.value.inspectedSession?.id == id) {
+            _uiState.update { it.copy(inspectedSession = null, inspectedSessionSamples = emptyList()) }
+        }
         viewModelScope.launch { repository.deleteSession(id) }
+    }
+
+    fun inspectSession(session: BatterySessionEntity?) {
+        if (session == null) {
+            _uiState.update {
+                it.copy(
+                    inspectedSession = null,
+                    inspectedSessionSamples = emptyList(),
+                    isLoadingSessionSamples = false
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                inspectedSession = session,
+                inspectedSessionSamples = emptyList(),
+                isLoadingSessionSamples = true
+            )
+        }
+        viewModelScope.launch {
+            val isLive = session.id == ActiveSessionCheckpointStore.ACTIVE_SESSION_ID
+            val rangeEnd = if (isLive) {
+                maxOf(session.endTimeMs, System.currentTimeMillis()) + 5_000L
+            } else {
+                session.endTimeMs + 5_000L
+            }
+            val loaded = runCatching {
+                repository.getSamplesInRange(
+                    startMs = (session.startTimeMs - 5_000L).coerceAtLeast(0L),
+                    endMs = rangeEnd
+                )
+            }.getOrDefault(emptyList())
+            _uiState.update { current ->
+                if (current.inspectedSession?.id == session.id) {
+                    current.copy(
+                        inspectedSessionSamples = loaded,
+                        isLoadingSessionSamples = false
+                    )
+                } else {
+                    current
+                }
+            }
+        }
     }
 
     fun clearSessionHistory() {

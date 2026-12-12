@@ -14,6 +14,9 @@ interface BatterySampleDao {
     @Query("SELECT * FROM battery_samples ORDER BY timestampMs DESC LIMIT :limit")
     fun observeRecentSamplesDesc(limit: Int): Flow<List<BatterySampleEntity>>
 
+    @Query("SELECT * FROM battery_samples WHERE timestampMs BETWEEN :startMs AND :endMs ORDER BY timestampMs ASC")
+    suspend fun getSamplesInRange(startMs: Long, endMs: Long): List<BatterySampleEntity>
+
     @Query("SELECT COUNT(*) FROM battery_samples")
     fun observeSampleCount(): Flow<Int>
 

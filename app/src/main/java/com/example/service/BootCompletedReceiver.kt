@@ -12,20 +12,41 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Automatically restores VoltScope's background monitor, pinned live notification,
- * and root charge-limit protection after device reboot or in-place APK update.
+ * Handles both device shutdown/restart (flushing active session checkpoints & samples to disk)
+ * and device boot/APK update (automatically restoring VoltScope's background monitor,
+ * active session state, pinned notification, and root charge-limit protection).
  */
 class BootCompletedReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-        val isSupportedAction = action == Intent.ACTION_BOOT_COMPLETED ||
+        val appContext = context.applicationContext
+
+        val isShutdownAction = action == Intent.ACTION_SHUTDOWN ||
+            action == ACTION_QUICKBOOT_POWEROFF ||
+            action == ACTION_HTC_QUICKBOOT_POWEROFF
+
+        if (isShutdownAction) {
+            val repo = TelemetryRepository.getInstance(appContext)
+            // Synchronous commit immediately before the OS halts processes
+            repo.flushActiveSessionCheckpointSync()
+            val pendingResult = goAsync()
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    repo.flushSessionAndSampleForShutdown("device restart/shutdown")
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+
+        val isBootOrUpdateAction = action == Intent.ACTION_BOOT_COMPLETED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED ||
             action == ACTION_QUICKBOOT_POWERON ||
             action == ACTION_HTC_QUICKBOOT_POWERON
-        if (!isSupportedAction) return
+        if (!isBootOrUpdateAction) return
 
-        val appContext = context.applicationContext
         val pendingResult = goAsync()
         val reason = if (action == Intent.ACTION_MY_PACKAGE_REPLACED) "app update" else "device boot"
 
@@ -50,6 +71,11 @@ class BootCompletedReceiver : BroadcastReceiver() {
                         AppLogger.error("Boot", "Could not start monitor after $reason: ${err.message}")
                     }
                 } else {
+                    // Even if background monitor auto-start is off, run one lightweight sample
+                    // so any pre-restart session whose charging state changed is archived safely
+                    runCatching {
+                        repo.captureAndPersistSample(useRoot = false, settings = settings, persistSample = true)
+                    }
                     AppLogger.info("Boot", "Skipped auto-start after $reason (startOnBoot=${settings.startOnBoot})")
                 }
 
@@ -63,5 +89,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
     companion object {
         private const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
         private const val ACTION_HTC_QUICKBOOT_POWERON = "com.htc.intent.action.QUICKBOOT_POWERON"
+        private const val ACTION_QUICKBOOT_POWEROFF = "android.intent.action.QUICKBOOT_POWEROFF"
+        private const val ACTION_HTC_QUICKBOOT_POWEROFF = "com.htc.intent.action.QUICKBOOT_POWEROFF"
     }
 }
