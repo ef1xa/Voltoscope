@@ -44,11 +44,12 @@ class KernelProbe(
         } else 0
         val activeKernelCount = wakeupSources.count { it.isActive }
 
-        val summary = "Sampled (root=$useRoot): ${sysfsNodes.size} sysfs, ${thermalZones.size} thermal, " +
-            "${cpuCores.size} CPU cores, ${activeUserspaceWakelocks.size} active locks, ${alarmWakeups.size} alarm apps"
-        if (summary != lastLoggedKernelSummary || now - lastLoggedKernelAtMs >= 60_000L) {
-            lastLoggedKernelSummary = summary
+        val structureKey = "root=$useRoot|sysfs=${sysfsNodes.size}|thermal=${thermalZones.size}|cores=${cpuCores.size}"
+        if (structureKey != lastLoggedKernelSummary || now - lastLoggedKernelAtMs >= 300_000L) {
+            lastLoggedKernelSummary = structureKey
             lastLoggedKernelAtMs = now
+            val summary = "Sampled (root=$useRoot): ${sysfsNodes.size} sysfs, ${thermalZones.size} thermal, " +
+                "${cpuCores.size} CPU cores, ${activeUserspaceWakelocks.size} active locks, ${alarmWakeups.size} alarm apps"
             AppLogger.telemetry("Kernel", summary)
         }
 

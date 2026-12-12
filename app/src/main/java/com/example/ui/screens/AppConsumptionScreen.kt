@@ -163,6 +163,7 @@ fun AppConsumptionScreen(
     val totalFgMs = remember(filteredApps) { filteredApps.sumOf { it.screenOnTimeMs } }
     val totalBgMs = remember(filteredApps) { filteredApps.sumOf { it.backgroundTimeMs } }
     val totalMah = remember(filteredApps) { filteredApps.sumOf { it.estimatedMah } }
+    val totalFgMah = remember(filteredApps) { filteredApps.sumOf { it.foregroundEstimatedMah } }
     val totalBgMah = remember(filteredApps) { filteredApps.sumOf { it.backgroundEstimatedMah } }
     val rootAttributedCount = remember(filteredApps) { filteredApps.count { it.hasRootStats } }
 
@@ -304,6 +305,37 @@ fun AppConsumptionScreen(
                     }
                 )
 
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Prominent total mAh used readout
+                val capacityMah = (snap.fullChargeCapacityMah ?: snap.designCapacityMah ?: 4500).coerceAtLeast(1000).toDouble()
+                val totalCapacityPct = ((totalMah / capacityMah) * 100.0).coerceIn(0.0, 100.0)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    Column {
+                        Text(
+                            text = "Total App Energy Used",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = FormatUtils.formatMah(totalMah),
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (rootAttributedCount > 0) sem.emerald else sem.cyan
+                        )
+                    }
+                    StatusPillBadge(
+                        label = String.format(Locale.US, "%.1f%% of battery", totalCapacityPct),
+                        color = if (rootAttributedCount > 0) sem.emerald else sem.cyan
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(14.dp))
 
                 val combined = (totalFgMs + totalBgMs).coerceAtLeast(1L).toFloat()
@@ -316,7 +348,7 @@ fun AppConsumptionScreen(
                 ) {
                     Column {
                         Text(
-                            text = "Screen On",
+                            text = "Screen On · ${FormatUtils.formatMah(totalFgMah)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -331,7 +363,7 @@ fun AppConsumptionScreen(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = if (totalBgMah >= 1.0) "Background · ${FormatUtils.formatMah(totalBgMah)}" else "Background",
+                            text = "Background · ${FormatUtils.formatMah(totalBgMah)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -355,7 +387,8 @@ fun AppConsumptionScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Device sleep context strip
+                // Device sleep & energy context strip
+                val unpluggedUsedMah = (snap.screenOnUsedMah + snap.screenOffUsedMah).coerceAtLeast(0.0)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -364,10 +397,30 @@ fun AppConsumptionScreen(
                         .padding(horizontal = 12.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    CompactTimeStat("Total", FormatUtils.formatDuration(snap.totalTimeMs), MaterialTheme.colorScheme.onSurface)
-                    CompactTimeStat("Screen On", FormatUtils.formatDuration(snap.screenOnTimeMs), sem.cyan)
-                    CompactTimeStat("Deep Sleep", FormatUtils.formatDuration(snap.deepSleepMs), sem.emerald)
-                    CompactTimeStat("Awake", FormatUtils.formatDuration(snap.awakeScreenOffMs), sem.amber)
+                    CompactTimeStat(
+                        "Unplugged",
+                        FormatUtils.formatDuration(snap.totalTimeMs),
+                        MaterialTheme.colorScheme.onSurface,
+                        subValue = FormatUtils.formatMah(unpluggedUsedMah)
+                    )
+                    CompactTimeStat(
+                        "Screen On",
+                        FormatUtils.formatDuration(snap.screenOnTimeMs),
+                        sem.cyan,
+                        subValue = FormatUtils.formatMah(snap.screenOnUsedMah)
+                    )
+                    CompactTimeStat(
+                        "Deep Sleep",
+                        FormatUtils.formatDuration(snap.deepSleepMs),
+                        sem.emerald,
+                        subValue = FormatUtils.formatMah(snap.deepSleepUsedMah)
+                    )
+                    CompactTimeStat(
+                        "Awake",
+                        FormatUtils.formatDuration(snap.awakeScreenOffMs),
+                        sem.amber,
+                        subValue = FormatUtils.formatMah(snap.awakeScreenOffUsedMah)
+                    )
                 }
             }
         }
@@ -559,7 +612,8 @@ fun AppConsumptionScreen(
 private fun CompactTimeStat(
     label: String,
     value: String,
-    color: androidx.compose.ui.graphics.Color
+    color: androidx.compose.ui.graphics.Color,
+    subValue: String? = null
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
@@ -576,6 +630,13 @@ private fun CompactTimeStat(
             ),
             color = color
         )
+        if (!subValue.isNullOrBlank()) {
+            Text(
+                text = subValue,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -646,7 +707,7 @@ private fun AppTelemetryRowCard(
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = String.format(Locale.US, "%.1f%%", app.estimatedPercent),
+                        text = FormatUtils.formatMah(app.estimatedMah),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.Bold
@@ -654,7 +715,7 @@ private fun AppTelemetryRowCard(
                         color = if (app.estimatedPercent > 15f) sem.amber else sem.cyan
                     )
                     Text(
-                        text = FormatUtils.formatMah(app.estimatedMah),
+                        text = String.format(Locale.US, "%.1f%% • %.1f%% batt", app.estimatedPercent, app.batteryCapacityPercent),
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -679,11 +740,11 @@ private fun AppTelemetryRowCard(
             ) {
                 Text(
                     text = buildString {
-                        append("Total ${FormatUtils.formatDuration(app.totalUsageTimeMs)}")
-                        if (app.backgroundEstimatedMah >= 0.5) {
-                            append(" • BG ~${FormatUtils.formatMah(app.backgroundEstimatedMah)}")
+                        append("FG ${FormatUtils.formatMah(app.foregroundEstimatedMah)}")
+                        if (app.backgroundEstimatedMah >= 0.05) {
+                            append(" • BG ${FormatUtils.formatMah(app.backgroundEstimatedMah)}")
                         } else {
-                            append(" • Screen off ${FormatUtils.formatDuration(app.screenOffTimeMs)}")
+                            append(" • Total ${FormatUtils.formatDuration(app.totalUsageTimeMs)}")
                         }
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -812,9 +873,9 @@ private fun AppDetailInspectorScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     MetricTile(
-                        label = "Total Time",
-                        value = FormatUtils.formatDuration(app.totalUsageTimeMs),
-                        subValue = "${app.launchCount} launches",
+                        label = "Total Used",
+                        value = FormatUtils.formatMah(app.estimatedMah),
+                        subValue = "${FormatUtils.formatDuration(app.totalUsageTimeMs)} · ${app.launchCount} launches",
                         icon = Icons.Outlined.Schedule,
                         accentColor = sem.cyan,
                         modifier = Modifier.weight(1f)
@@ -822,7 +883,7 @@ private fun AppDetailInspectorScreen(
                     MetricTile(
                         label = "Screen On",
                         value = FormatUtils.formatDuration(app.screenOnTimeMs),
-                        subValue = "Active in foreground",
+                        subValue = "${FormatUtils.formatMah(app.foregroundEstimatedMah)} used",
                         icon = Icons.Outlined.Smartphone,
                         accentColor = sem.emerald,
                         modifier = Modifier.weight(1f)
@@ -836,7 +897,7 @@ private fun AppDetailInspectorScreen(
                     MetricTile(
                         label = "Screen Off",
                         value = FormatUtils.formatDuration(app.screenOffTimeMs),
-                        subValue = "While display is off",
+                        subValue = "${FormatUtils.formatMah(app.backgroundEstimatedMah)} used",
                         icon = Icons.Outlined.Bedtime,
                         accentColor = sem.amber,
                         modifier = Modifier.weight(1f)
@@ -845,13 +906,9 @@ private fun AppDetailInspectorScreen(
                         label = "Background",
                         value = FormatUtils.formatDuration(app.backgroundTimeMs),
                         subValue = buildString {
-                            if (app.backgroundEstimatedMah >= 0.5) {
-                                append("~${FormatUtils.formatMah(app.backgroundEstimatedMah)}")
-                                if (app.foregroundServiceTimeMs > 0L) {
-                                    append(" · FGS ${FormatUtils.formatDuration(app.foregroundServiceTimeMs)}")
-                                }
-                            } else {
-                                append("Services: ${FormatUtils.formatDuration(app.foregroundServiceTimeMs)}")
+                            append(FormatUtils.formatMah(app.backgroundEstimatedMah))
+                            if (app.foregroundServiceTimeMs > 0L) {
+                                append(" · FGS ${FormatUtils.formatDuration(app.foregroundServiceTimeMs)}")
                             }
                         },
                         icon = Icons.Outlined.Memory,
@@ -933,6 +990,9 @@ private fun AppDetailInspectorScreen(
                     accentColor = sem.cyan
                 )
                 Spacer(modifier = Modifier.height(10.dp))
+                DetailKeyValueRow("Total Energy Used", FormatUtils.formatMah(app.estimatedMah))
+                DetailKeyValueRow("Screen On Energy", FormatUtils.formatMah(app.foregroundEstimatedMah))
+                DetailKeyValueRow("Background Energy", FormatUtils.formatMah(app.backgroundEstimatedMah))
                 DetailKeyValueRow("Package", app.packageName)
                 DetailKeyValueRow("UID", "${app.uid}")
                 DetailKeyValueRow("CPU User Time", FormatUtils.formatDuration(app.cpuUserMs))

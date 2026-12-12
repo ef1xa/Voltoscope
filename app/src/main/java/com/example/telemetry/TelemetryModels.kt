@@ -274,6 +274,7 @@ data class AppUsageTelemetry(
     val totalActiveMs: Long get() = totalUsageTimeMs
     val totalCpuMs: Long get() = cpuUserMs + cpuSystemMs
     val totalNetworkBytes: Long get() = rxBytes + txBytes
+    val foregroundEstimatedMah: Double get() = (estimatedMah - backgroundEstimatedMah).coerceAtLeast(0.0)
 }
 
 enum class TelemetryTimeframe(val label: String, val durationMs: Long) {

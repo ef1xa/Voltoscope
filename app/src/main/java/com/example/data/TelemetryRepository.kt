@@ -32,6 +32,9 @@ class TelemetryRepository(context: Context) {
     private val appUsageCollector = AppUsageCollector(appContext, rootShell)
     private var lastPruneAtMs: Long = 0L
 
+    @Volatile
+    private var lastPersistedSampleAtMs: Long = 0L
+
     fun observeSamplesSince(sinceMs: Long): Flow<List<BatterySampleEntity>> =
         sampleDao.observeSamplesSince(sinceMs)
 
@@ -97,7 +100,9 @@ class TelemetryRepository(context: Context) {
             }
         }
 
-        if (persistSample) {
+        val minPersistGapMs = (settings.samplingIntervalMs - 250L).coerceAtLeast(750L)
+        if (persistSample && (snapshot.timestampMs - lastPersistedSampleAtMs) >= minPersistGapMs) {
+            lastPersistedSampleAtMs = snapshot.timestampMs
             val entity = BatterySampleEntity(
                 timestampMs = snapshot.timestampMs,
                 currentMa = snapshot.currentMa,
@@ -235,5 +240,13 @@ class TelemetryRepository(context: Context) {
 
     companion object {
         private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9._]+$")
+
+        @Volatile
+        private var instance: TelemetryRepository? = null
+
+        fun getInstance(context: Context): TelemetryRepository =
+            instance ?: synchronized(this) {
+                instance ?: TelemetryRepository(context.applicationContext).also { instance = it }
+            }
     }
 }

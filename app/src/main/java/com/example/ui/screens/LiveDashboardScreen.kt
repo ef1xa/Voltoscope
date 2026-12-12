@@ -891,8 +891,8 @@ fun LiveDashboardScreen(
                                         Text(
                                             text = String.format(
                                                 Locale.US,
-                                                "%.0f mAh • %.1f%%",
-                                                app.estimatedMah,
+                                                "%s • %.1f%%",
+                                                FormatUtils.formatMah(app.estimatedMah),
                                                 app.estimatedPercent
                                             ),
                                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),

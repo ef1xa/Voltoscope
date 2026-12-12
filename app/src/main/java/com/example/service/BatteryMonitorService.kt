@@ -96,12 +96,18 @@ class BatteryMonitorService : Service() {
     @Volatile
     private var pendingUnplugEvent: Boolean = false
 
+    @Volatile
+    private var loggedScreenOffPause: Boolean = false
+
     private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
-                    AppLogger.info("Service", "Screen off — paused root probes & notification redraws")
+                    if (!loggedScreenOffPause) {
+                        loggedScreenOffPause = true
+                        AppLogger.info("Service", "Screen off — pausing root probes & notification redraws during idle")
+                    }
                 }
                 Intent.ACTION_SCREEN_ON -> {
                     isScreenInteractive = true
@@ -125,7 +131,7 @@ class BatteryMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        repository = TelemetryRepository(applicationContext)
+        repository = TelemetryRepository.getInstance(applicationContext)
         ensureChannel(applicationContext)
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         isScreenInteractive = pm?.isInteractive ?: true

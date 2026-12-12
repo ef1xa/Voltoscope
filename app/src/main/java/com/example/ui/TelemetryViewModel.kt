@@ -84,7 +84,7 @@ data class TelemetryUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class TelemetryViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = TelemetryRepository(application)
+    private val repository = TelemetryRepository.getInstance(application)
 
     private val _uiState = MutableStateFlow(TelemetryUiState())
     val uiState: StateFlow<TelemetryUiState> = _uiState.asStateFlow()
@@ -112,7 +112,10 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     val appLogs: StateFlow<List<AppLogEntry>> = AppLogger.entries
 
     init {
-        AppLogger.info("App", "VoltScope started — initializing live hardware telemetry")
+        if (!hasLoggedProcessStart) {
+            hasLoggedProcessStart = true
+            AppLogger.info("App", "VoltScope started — initializing live hardware telemetry")
+        }
         _uiState.update { it.copy(isIgnoringBatteryOptimizations = checkBatteryOptimizationIgnored()) }
         observePreferencesAndCounts()
         probeRootAndInitialize()
@@ -168,9 +171,10 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
             val root = repository.probeRoot()
-            if (root.isGranted) {
+            if (root.isGranted && !hasLoggedRootGranted) {
+                hasLoggedRootGranted = true
                 AppLogger.root("Root", "Root granted: ${root.suVersion} (${root.uidSummary})")
-            } else {
+            } else if (!root.isGranted && !hasLoggedRootGranted) {
                 AppLogger.info("Root", "Running in standard mode: ${root.errorHint.ifBlank { "no su detected" }}")
             }
             val usageGranted = if (root.isGranted && !repository.hasUsageAccess()) {
@@ -241,7 +245,7 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun startKernelAndAppPeriodicLoop() {
         viewModelScope.launch {
-            delay(3000L)
+            delay(5000L)
             var tick = 0
             while (isActive) {
                 // Never run heavy dumpsys/kernel/app scans while app is minimized
@@ -250,13 +254,16 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 val state = _uiState.value
                 if (!state.isSamplingPaused) {
-                    refreshKernelSilent()
-                    if (tick % 3 == 0) {
+                    // Only run periodic root kernel scans on tabs that display live kernel/sleep stats
+                    if (state.activeTab != AppDestination.KERNEL) {
+                        refreshKernelSilent()
+                    }
+                    if (tick % 2 == 0) {
                         refreshAppUsageSilent()
                     }
                     tick++
                 }
-                delay(10_000L)
+                delay(20_000L)
             }
         }
     }
@@ -879,5 +886,13 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun consumeStatusToast() {
         _uiState.update { it.copy(statusToastMessage = null) }
+    }
+
+    companion object {
+        @Volatile
+        private var hasLoggedProcessStart: Boolean = false
+
+        @Volatile
+        private var hasLoggedRootGranted: Boolean = false
     }
 }

@@ -81,21 +81,47 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Prepare debug keystore
+      - name: Restore cached fallback debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.voltscope-ci-keystore
+          key: voltscope-debug-keystore-v1
+
+      - name: Prepare persistent debug keystore
         shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          KEYSTORE_OK=false
-          if [ -s debug.keystore.base64 ]; then
-            if tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore 2>/dev/null; then
+          KEYSTORE_SOURCE=""
+          CACHED_KS="$HOME/.voltscope-ci-keystore/debug.keystore"
+
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            if printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > debug.keystore 2>/dev/null; then
               if keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
-                KEYSTORE_OK=true
+                KEYSTORE_SOURCE="GitHub Secret (DEBUG_KEYSTORE_BASE64)"
               fi
             fi
           fi
 
-          if [ "$KEYSTORE_OK" != "true" ]; then
+          if [ -z "$KEYSTORE_SOURCE" ] && [ -s debug.keystore.base64 ]; then
+            if tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore 2>/dev/null; then
+              if keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+                KEYSTORE_SOURCE="Repository (debug.keystore.base64)"
+              fi
+            fi
+          fi
+
+          if [ -z "$KEYSTORE_SOURCE" ] && [ -s "$CACHED_KS" ]; then
+            if keytool -list -keystore "$CACHED_KS" -storepass android >/dev/null 2>&1; then
+              cp "$CACHED_KS" debug.keystore
+              KEYSTORE_SOURCE="GitHub Actions Cache"
+            fi
+          fi
+
+          if [ -z "$KEYSTORE_SOURCE" ]; then
             rm -f debug.keystore
+            mkdir -p "$HOME/.voltscope-ci-keystore"
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -105,7 +131,12 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            cp debug.keystore "$CACHED_KS"
+            KEYSTORE_SOURCE="Newly generated (saved to Actions cache for future updates)"
           fi
+
+          echo "Signing Debug APK with: $KEYSTORE_SOURCE"
+          keytool -list -keystore debug.keystore -storepass android | grep -E "SHA-256|SHA256" || true
 
       - name: Ensure .env file exists
         shell: bash
@@ -120,6 +151,9 @@ jobs:
 
       - name: Build Debug APK
         shell: bash
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: |
           set -euo pipefail
           if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
@@ -163,6 +197,8 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: |
           set -euo pipefail
           printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
