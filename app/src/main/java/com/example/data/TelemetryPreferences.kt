@@ -88,6 +88,18 @@ enum class AppSurfaceStyle(val label: String) {
     }
 }
 
+enum class AlertFeedbackMode(val label: String) {
+    SOUND_AND_VIBRATE("Chime + Vibrate"),
+    VIBRATE_ONLY("Vibrate Only"),
+    SOUND_ONLY("Chime Only"),
+    SILENT("Silent");
+
+    companion object {
+        fun fromStored(value: String?): AlertFeedbackMode =
+            entries.firstOrNull { it.name == value } ?: SOUND_AND_VIBRATE
+    }
+}
+
 data class TelemetrySettings(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val popularTheme: AppPopularTheme = AppPopularTheme.AMOLED_MIDNIGHT,
@@ -114,6 +126,13 @@ data class TelemetrySettings(
     val highDrainThresholdMa: Double = 1200.0,
     val chargeTargetEnabled: Boolean = false,
     val chargeTargetPercent: Int = 80,
+    val fullChargeAlertEnabled: Boolean = true,
+    val lowBatteryAlertEnabled: Boolean = true,
+    val lowBatteryThresholdPercent: Int = 15,
+    val unplugAlertEnabled: Boolean = false,
+    val unplugAlertOnlyBelowTarget: Boolean = true,
+    val alertFeedbackMode: AlertFeedbackMode = AlertFeedbackMode.SOUND_AND_VIBRATE,
+    val respectQuietDnd: Boolean = true,
     val rootChargeLimitEnabled: Boolean = false,
     val rootChargeLimitPercent: Int = 80,
     val rootThermalChargePauseEnabled: Boolean = true,
@@ -151,6 +170,13 @@ class TelemetryPreferences(private val context: Context) {
         val HIGH_DRAIN_THRESHOLD_MA = doublePreferencesKey("high_drain_threshold_ma")
         val CHARGE_TARGET_ENABLED = booleanPreferencesKey("charge_target_enabled")
         val CHARGE_TARGET_PERCENT = intPreferencesKey("charge_target_percent")
+        val FULL_CHARGE_ALERT_ENABLED = booleanPreferencesKey("full_charge_alert_enabled")
+        val LOW_BATTERY_ALERT_ENABLED = booleanPreferencesKey("low_battery_alert_enabled")
+        val LOW_BATTERY_THRESHOLD_PERCENT = intPreferencesKey("low_battery_threshold_percent")
+        val UNPLUG_ALERT_ENABLED = booleanPreferencesKey("unplug_alert_enabled")
+        val UNPLUG_ALERT_ONLY_BELOW_TARGET = booleanPreferencesKey("unplug_alert_only_below_target")
+        val ALERT_FEEDBACK_MODE = stringPreferencesKey("alert_feedback_mode")
+        val RESPECT_QUIET_DND = booleanPreferencesKey("respect_quiet_dnd")
         val ROOT_CHARGE_LIMIT_ENABLED = booleanPreferencesKey("root_charge_limit_enabled")
         val ROOT_CHARGE_LIMIT_PERCENT = intPreferencesKey("root_charge_limit_percent")
         val ROOT_THERMAL_CHARGE_PAUSE_ENABLED = booleanPreferencesKey("root_thermal_charge_pause_enabled")
@@ -187,6 +213,13 @@ class TelemetryPreferences(private val context: Context) {
             highDrainThresholdMa = prefs[Keys.HIGH_DRAIN_THRESHOLD_MA] ?: 1200.0,
             chargeTargetEnabled = prefs[Keys.CHARGE_TARGET_ENABLED] ?: false,
             chargeTargetPercent = prefs[Keys.CHARGE_TARGET_PERCENT] ?: 80,
+            fullChargeAlertEnabled = prefs[Keys.FULL_CHARGE_ALERT_ENABLED] ?: true,
+            lowBatteryAlertEnabled = prefs[Keys.LOW_BATTERY_ALERT_ENABLED] ?: true,
+            lowBatteryThresholdPercent = (prefs[Keys.LOW_BATTERY_THRESHOLD_PERCENT] ?: 15).coerceIn(5, 35),
+            unplugAlertEnabled = prefs[Keys.UNPLUG_ALERT_ENABLED] ?: false,
+            unplugAlertOnlyBelowTarget = prefs[Keys.UNPLUG_ALERT_ONLY_BELOW_TARGET] ?: true,
+            alertFeedbackMode = AlertFeedbackMode.fromStored(prefs[Keys.ALERT_FEEDBACK_MODE]),
+            respectQuietDnd = prefs[Keys.RESPECT_QUIET_DND] ?: true,
             rootChargeLimitEnabled = prefs[Keys.ROOT_CHARGE_LIMIT_ENABLED] ?: false,
             rootChargeLimitPercent = (prefs[Keys.ROOT_CHARGE_LIMIT_PERCENT] ?: 80).coerceIn(50, 95),
             rootThermalChargePauseEnabled = prefs[Keys.ROOT_THERMAL_CHARGE_PAUSE_ENABLED] ?: true,
@@ -295,6 +328,34 @@ class TelemetryPreferences(private val context: Context) {
 
     suspend fun setChargeTargetPercent(percent: Int) {
         context.telemetryDataStore.edit { it[Keys.CHARGE_TARGET_PERCENT] = percent.coerceIn(50, 100) }
+    }
+
+    suspend fun setFullChargeAlertEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.FULL_CHARGE_ALERT_ENABLED] = enabled }
+    }
+
+    suspend fun setLowBatteryAlertEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.LOW_BATTERY_ALERT_ENABLED] = enabled }
+    }
+
+    suspend fun setLowBatteryThresholdPercent(percent: Int) {
+        context.telemetryDataStore.edit { it[Keys.LOW_BATTERY_THRESHOLD_PERCENT] = percent.coerceIn(5, 35) }
+    }
+
+    suspend fun setUnplugAlertEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.UNPLUG_ALERT_ENABLED] = enabled }
+    }
+
+    suspend fun setUnplugAlertOnlyBelowTarget(onlyBelow: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.UNPLUG_ALERT_ONLY_BELOW_TARGET] = onlyBelow }
+    }
+
+    suspend fun setAlertFeedbackMode(mode: AlertFeedbackMode) {
+        context.telemetryDataStore.edit { it[Keys.ALERT_FEEDBACK_MODE] = mode.name }
+    }
+
+    suspend fun setRespectQuietDnd(respect: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.RESPECT_QUIET_DND] = respect }
     }
 
     suspend fun setRootChargeLimitEnabled(enabled: Boolean) {

@@ -509,6 +509,14 @@ private fun VoltScopeAppContent(
                                 onHighDrainThresholdChange = viewModel::setHighDrainThresholdMa,
                                 onToggleChargeTarget = viewModel::setChargeTargetEnabled,
                                 onChargeTargetPercentChange = viewModel::setChargeTargetPercent,
+                                onToggleFullChargeAlert = viewModel::setFullChargeAlertEnabled,
+                                onToggleLowBatteryAlert = viewModel::setLowBatteryAlertEnabled,
+                                onLowBatteryThresholdChange = viewModel::setLowBatteryThresholdPercent,
+                                onToggleUnplugAlert = viewModel::setUnplugAlertEnabled,
+                                onToggleUnplugOnlyBelowTarget = viewModel::setUnplugAlertOnlyBelowTarget,
+                                onSelectAlertFeedbackMode = viewModel::setAlertFeedbackMode,
+                                onToggleRespectQuietDnd = viewModel::setRespectQuietDnd,
+                                onTestMilestoneAlert = viewModel::testMilestoneAlert,
                                 onClearAlerts = viewModel::clearAlerts
                             )
                         } else {

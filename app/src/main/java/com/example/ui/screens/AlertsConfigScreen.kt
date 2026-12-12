@@ -1,33 +1,43 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PowerOff
 import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -40,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AlertFeedbackMode
 import com.example.telemetry.AlertType
 import com.example.telemetry.TelemetryAlertEvent
 import com.example.ui.TelemetryUiState
@@ -53,6 +64,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AlertsConfigScreen(
     uiState: TelemetryUiState,
@@ -65,6 +77,14 @@ fun AlertsConfigScreen(
     onHighDrainThresholdChange: (Double) -> Unit,
     onToggleChargeTarget: (Boolean) -> Unit,
     onChargeTargetPercentChange: (Int) -> Unit,
+    onToggleFullChargeAlert: (Boolean) -> Unit,
+    onToggleLowBatteryAlert: (Boolean) -> Unit,
+    onLowBatteryThresholdChange: (Int) -> Unit,
+    onToggleUnplugAlert: (Boolean) -> Unit,
+    onToggleUnplugOnlyBelowTarget: (Boolean) -> Unit,
+    onSelectAlertFeedbackMode: (AlertFeedbackMode) -> Unit,
+    onToggleRespectQuietDnd: (Boolean) -> Unit,
+    onTestMilestoneAlert: () -> Unit,
     onClearAlerts: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -79,7 +99,7 @@ fun AlertsConfigScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Master Switch Card
+        // 1. Master Switch Card
         item(key = "alerts_header") {
             TelemetryCard(accentGlow = if (settings.alertsEnabled) sem.amber else null) {
                 Row(
@@ -89,7 +109,7 @@ fun AlertsConfigScreen(
                 ) {
                     SectionHeader(
                         title = "Battery Alerts",
-                        subtitle = "Get notified on heat spikes, fast drain, or charge targets",
+                        subtitle = "Smart charge milestones, unplug warnings, heat & drain alerts",
                         icon = Icons.Filled.NotificationsActive,
                         accentColor = sem.amber,
                         modifier = Modifier.weight(1f)
@@ -122,7 +142,7 @@ fun AlertsConfigScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Works live and while Background Monitoring is on",
+                            text = "Works live and even while screen is off when BG Monitor is active",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -153,10 +173,315 @@ fun AlertsConfigScreen(
             }
         }
 
-        // Alert Threshold Rules Card
+        // 2. Smart Battery Milestones & Unplug Alerts Card
+        item(key = "alerts_milestones") {
+            val activeMilestonesCount = listOf(
+                settings.chargeTargetEnabled,
+                settings.fullChargeAlertEnabled,
+                settings.lowBatteryAlertEnabled,
+                settings.unplugAlertEnabled
+            ).count { it }
+
+            TelemetryCard(accentGlow = if (settings.alertsEnabled && activeMilestonesCount > 0) sem.emerald else null) {
+                SectionHeader(
+                    title = "Smart Milestones & Unplug",
+                    subtitle = "Gentle chimes & distinct haptic pulses at key charge levels",
+                    icon = Icons.Filled.BatteryChargingFull,
+                    accentColor = sem.emerald,
+                    trailing = {
+                        StatusPillBadge(
+                            label = "$activeMilestonesCount active",
+                            color = if (activeMilestonesCount > 0 && settings.alertsEnabled) sem.emerald else sem.mutedText
+                        )
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Charge Target Unplug Reminder
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, tint = sem.emerald, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text("Target Unplug Milestone", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Chime & vibrate when charge reaches ${settings.chargeTargetPercent}%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.chargeTargetEnabled,
+                        onCheckedChange = onToggleChargeTarget,
+                        enabled = settings.alertsEnabled,
+                        modifier = Modifier.testTag("charge_target_switch")
+                    )
+                }
+                if (settings.chargeTargetEnabled) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Slider(
+                        value = settings.chargeTargetPercent.toFloat(),
+                        onValueChange = { onChargeTargetPercentChange(it.roundToInt()) },
+                        valueRange = 50f..95f,
+                        steps = 8,
+                        enabled = settings.alertsEnabled,
+                        colors = SliderDefaults.colors(
+                            thumbColor = sem.emerald,
+                            activeTrackColor = sem.emerald
+                        ),
+                        modifier = Modifier.testTag("charge_target_slider")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(color = sem.border.copy(alpha = 0.45f))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // 100% Full Charge Milestone
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.BatteryFull, contentDescription = null, tint = sem.emerald, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text("Full Charge (100%)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Notify once battery hits 100% full",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.fullChargeAlertEnabled,
+                        onCheckedChange = onToggleFullChargeAlert,
+                        enabled = settings.alertsEnabled,
+                        modifier = Modifier.testTag("full_charge_alert_switch")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = sem.border.copy(alpha = 0.45f))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Low Battery Milestone
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.BatteryAlert, contentDescription = null, tint = sem.crimson, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text("Low Battery Milestone", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Warn when discharging drops to ${settings.lowBatteryThresholdPercent}% (now ${snap.levelPercent}%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.lowBatteryAlertEnabled,
+                        onCheckedChange = onToggleLowBatteryAlert,
+                        enabled = settings.alertsEnabled,
+                        modifier = Modifier.testTag("low_battery_alert_switch")
+                    )
+                }
+                if (settings.lowBatteryAlertEnabled) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Slider(
+                        value = settings.lowBatteryThresholdPercent.toFloat(),
+                        onValueChange = { onLowBatteryThresholdChange(it.roundToInt()) },
+                        valueRange = 5f..35f,
+                        steps = 5,
+                        enabled = settings.alertsEnabled,
+                        colors = SliderDefaults.colors(
+                            thumbColor = sem.crimson,
+                            activeTrackColor = sem.crimson
+                        ),
+                        modifier = Modifier.testTag("low_battery_threshold_slider")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+                HorizontalDivider(color = sem.border.copy(alpha = 0.45f))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Charger Unplugged Alert
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Filled.PowerOff, contentDescription = null, tint = sem.amber, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text("Charger Unplug Alert", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Detect loose cables or unexpected power loss while charging",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.unplugAlertEnabled,
+                        onCheckedChange = onToggleUnplugAlert,
+                        enabled = settings.alertsEnabled,
+                        modifier = Modifier.testTag("unplug_alert_switch")
+                    )
+                }
+
+                if (settings.unplugAlertEnabled) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Only if unplugged early",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val targetRef = when {
+                                settings.chargeTargetEnabled -> "${settings.chargeTargetPercent}% target"
+                                settings.rootChargeLimitEnabled -> "${settings.rootChargeLimitPercent}% charge limit"
+                                else -> "95%"
+                            }
+                            Text(
+                                text = "Skip alert when unplugging at or above $targetRef",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Switch(
+                            checked = settings.unplugAlertOnlyBelowTarget,
+                            onCheckedChange = onToggleUnplugOnlyBelowTarget,
+                            enabled = settings.alertsEnabled,
+                            modifier = Modifier.testTag("unplug_only_early_switch")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = sem.border.copy(alpha = 0.45f))
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Feedback Mode Selector (Chime + Vibrate)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.VolumeUp, contentDescription = null, tint = sem.pillAccent, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Alert Chime & Vibration",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AlertFeedbackMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.alertFeedbackMode == mode,
+                            onClick = { onSelectAlertFeedbackMode(mode) },
+                            enabled = settings.alertsEnabled,
+                            label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = sem.pillAccent.copy(alpha = 0.20f),
+                                selectedLabelColor = sem.pillAccent
+                            ),
+                            modifier = Modifier.testTag("alert_feedback_${mode.name.lowercase(Locale.US)}")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Respect Do Not Disturb & Silent",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Mute chimes and haptics when DND or silent mode is active",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Switch(
+                        checked = settings.respectQuietDnd,
+                        onCheckedChange = onToggleRespectQuietDnd,
+                        enabled = settings.alertsEnabled,
+                        modifier = Modifier.testTag("respect_quiet_dnd_switch")
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onTestMilestoneAlert,
+                    enabled = settings.alertsEnabled,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, sem.emerald.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("test_milestone_alert_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.NotificationsActive,
+                        contentDescription = null,
+                        tint = sem.emerald,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Test Chime & Vibration", color = sem.emerald)
+                }
+            }
+        }
+
+        // 3. Safety Threshold Rules Card (Heat + Drain)
         item(key = "alerts_thresholds") {
             TelemetryCard {
-                // 1. Temperature Alert
+                // Temperature Alert
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -204,7 +529,7 @@ fun AlertsConfigScreen(
                 HorizontalDivider(color = sem.border.copy(alpha = 0.45f))
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // 2. High Drain Alert
+                // High Drain Alert
                 val liveDrainMa = if (!snap.isCharging) abs(snap.currentMa) else 0.0
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -247,58 +572,10 @@ fun AlertsConfigScreen(
                     ),
                     modifier = Modifier.testTag("high_drain_threshold_slider")
                 )
-
-                Spacer(modifier = Modifier.height(10.dp))
-                HorizontalDivider(color = sem.border.copy(alpha = 0.45f))
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // 3. Charge Target Reminder
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Filled.BatteryChargingFull, contentDescription = null, tint = sem.emerald, modifier = Modifier.size(20.dp))
-                        Column {
-                            Text("Charge Target Reminder", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                text = "Remind me to unplug at ${settings.chargeTargetPercent}%",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Switch(
-                        checked = settings.chargeTargetEnabled,
-                        onCheckedChange = onToggleChargeTarget,
-                        enabled = settings.alertsEnabled,
-                        modifier = Modifier.testTag("charge_target_switch")
-                    )
-                }
-                if (settings.chargeTargetEnabled) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Slider(
-                        value = settings.chargeTargetPercent.toFloat(),
-                        onValueChange = { onChargeTargetPercentChange(it.roundToInt()) },
-                        valueRange = 50f..100f,
-                        steps = 9,
-                        enabled = settings.alertsEnabled,
-                        colors = SliderDefaults.colors(
-                            thumbColor = sem.emerald,
-                            activeTrackColor = sem.emerald
-                        ),
-                        modifier = Modifier.testTag("charge_target_slider")
-                    )
-                }
             }
         }
 
-        // Triggered Alert History
+        // 4. Triggered Alert History
         item(key = "alerts_history_header") {
             SectionHeader(
                 title = "Recent Alerts",
@@ -326,7 +603,7 @@ fun AlertsConfigScreen(
             item(key = "alerts_empty") {
                 TelemetryCard {
                     Text(
-                        text = "All quiet — no thermal, high-drain, or charge-target alerts have been triggered yet.",
+                        text = "All quiet — no battery milestones, unplug events, or safety alerts have fired yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -338,6 +615,9 @@ fun AlertsConfigScreen(
                     AlertType.THERMAL -> sem.crimson
                     AlertType.HIGH_DRAIN -> sem.amber
                     AlertType.CHARGE_TARGET -> sem.emerald
+                    AlertType.FULL_CHARGE -> sem.emerald
+                    AlertType.LOW_BATTERY -> sem.crimson
+                    AlertType.CHARGER_UNPLUGGED -> sem.amber
                 }
                 TelemetryCard(accentGlow = color) {
                     Row(

@@ -97,6 +97,12 @@ class BatteryMonitorService : Service() {
     private var pendingUnplugEvent: Boolean = false
 
     @Volatile
+    private var pendingMilestoneCheck: Boolean = false
+
+    @Volatile
+    private var lastBroadcastLevel: Int = -1
+
+    @Volatile
     private var loggedScreenOffPause: Boolean = false
 
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -125,6 +131,18 @@ class BatteryMonitorService : Service() {
                     pendingPowerEventSample = true
                     wakeSignal.trySend(Unit)
                 }
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val rawLevel = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val rawScale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                    val pct = if (rawLevel >= 0 && rawScale > 0) ((rawLevel * 100f) / rawScale).toInt().coerceIn(0, 100) else -1
+                    if (pct >= 0 && pct != lastBroadcastLevel) {
+                        lastBroadcastLevel = pct
+                        if (!isScreenInteractive) {
+                            pendingMilestoneCheck = true
+                            wakeSignal.trySend(Unit)
+                        }
+                    }
+                }
             }
         }
     }
@@ -140,6 +158,7 @@ class BatteryMonitorService : Service() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
         }
         ContextCompat.registerReceiver(this, screenStateReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
@@ -216,10 +235,14 @@ class BatteryMonitorService : Service() {
                 if (forcePowerSample) pendingPowerEventSample = false
                 val isUnplugEvent = pendingUnplugEvent
                 if (isUnplugEvent) pendingUnplugEvent = false
+                val isMilestoneCheck = pendingMilestoneCheck
+                if (isMilestoneCheck) pendingMilestoneCheck = false
 
-                // While screen is off (and not a plug/unplug transition), suspend cleanly until
-                // ACTION_SCREEN_ON or ACTION_POWER_* so VoltScope adds zero Awake/CPU time.
-                if (!screenOn && !forcePowerSample) {
+                // While screen is off (and not a plug/unplug transition or 1% milestone tick), suspend cleanly
+                // until ACTION_SCREEN_ON, ACTION_POWER_*, or a battery % step so VoltScope adds near-zero Awake time.
+                val needsScreenOffMilestoneTick = isMilestoneCheck &&
+                    (settings.alertsEnabled || settings.rootChargeLimitEnabled)
+                if (!screenOn && !forcePowerSample && !needsScreenOffMilestoneTick) {
                     wakeSignal.receive()
                     continue
                 }
@@ -265,7 +288,7 @@ class BatteryMonitorService : Service() {
                 if (shouldUseRootThisTick) lastRootSysfsMs = now
 
                 val dbCadenceMs = settings.samplingIntervalMs.coerceAtLeast(2_000L)
-                val shouldPersistDb = forcePowerSample || (now - lastDbPersistMs) >= dbCadenceMs
+                val shouldPersistDb = forcePowerSample || (screenOn && (now - lastDbPersistMs) >= dbCadenceMs)
                 if (shouldPersistDb) lastDbPersistMs = now
 
                 val effectiveSnapshot = runCatching {
@@ -278,6 +301,14 @@ class BatteryMonitorService : Service() {
                 }.onFailure { err ->
                     AppLogger.error("Service", "Background sample error: ${err.message}")
                 }.getOrNull()
+
+                if (effectiveSnapshot != null && isUnplugEvent) {
+                    com.example.telemetry.AlertMonitor.onPowerDisconnectedBroadcast(
+                        context = this@BatteryMonitorService,
+                        snapshot = effectiveSnapshot,
+                        settings = settings
+                    )
+                }
 
                 if (effectiveSnapshot != null) {
                     lastSnapshot = effectiveSnapshot

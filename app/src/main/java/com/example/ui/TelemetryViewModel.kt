@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AlertFeedbackMode
 import com.example.data.AppAccentPreset
 import com.example.data.AppCardCornerStyle
 import com.example.data.AppFontType
@@ -631,6 +632,51 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setChargeTargetPercent(percent: Int) {
         viewModelScope.launch { repository.preferences.setChargeTargetPercent(percent) }
+    }
+
+    fun setFullChargeAlertEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.preferences.setFullChargeAlertEnabled(enabled) }
+        AppLogger.info("Alert", "100% full-charge milestone ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    fun setLowBatteryAlertEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.preferences.setLowBatteryAlertEnabled(enabled) }
+        AppLogger.info("Alert", "Low-battery milestone ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    fun setLowBatteryThresholdPercent(percent: Int) {
+        val clamped = percent.coerceIn(5, 35)
+        viewModelScope.launch { repository.preferences.setLowBatteryThresholdPercent(clamped) }
+    }
+
+    fun setUnplugAlertEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.preferences.setUnplugAlertEnabled(enabled) }
+        AppLogger.info("Alert", "Charger unplug alert ${if (enabled) "enabled" else "disabled"}")
+    }
+
+    fun setUnplugAlertOnlyBelowTarget(onlyBelow: Boolean) {
+        viewModelScope.launch { repository.preferences.setUnplugAlertOnlyBelowTarget(onlyBelow) }
+    }
+
+    fun setAlertFeedbackMode(mode: AlertFeedbackMode) {
+        viewModelScope.launch { repository.preferences.setAlertFeedbackMode(mode) }
+        AppLogger.info("Alert", "Milestone alert feedback set to ${mode.label}")
+    }
+
+    fun setRespectQuietDnd(respect: Boolean) {
+        viewModelScope.launch { repository.preferences.setRespectQuietDnd(respect) }
+    }
+
+    fun testMilestoneAlert() {
+        val state = _uiState.value
+        AlertMonitor.triggerTestFeedback(
+            context = getApplication(),
+            snapshot = state.liveSnapshot,
+            settings = state.settings
+        )
+        _uiState.update {
+            it.copy(statusToastMessage = "Triggered ${state.settings.alertFeedbackMode.label} test alert")
+        }
     }
 
     fun setRootChargeLimitEnabled(enabled: Boolean) {

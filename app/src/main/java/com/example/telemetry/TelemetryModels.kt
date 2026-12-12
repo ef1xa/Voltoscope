@@ -145,7 +145,10 @@ data class AlarmWakeupStat(
 enum class AlertType(val label: String) {
     THERMAL("Thermal Limit"),
     HIGH_DRAIN("High Drain"),
-    CHARGE_TARGET("Charge Target")
+    CHARGE_TARGET("Charge Target"),
+    FULL_CHARGE("Full Charge"),
+    LOW_BATTERY("Low Battery"),
+    CHARGER_UNPLUGGED("Charger Unplugged")
 }
 
 data class TelemetryAlertEvent(
