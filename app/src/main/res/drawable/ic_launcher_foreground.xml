@@ -3,6 +3,9 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/voltscope_icon_fg_1796941817957"
-        android:gravity="center" />
+        android:gravity="center">
+        <bitmap
+            android:gravity="fill"
+            android:src="@drawable/voltscope_m3_icon_1796998473435" />
+    </item>
 </layer-list>

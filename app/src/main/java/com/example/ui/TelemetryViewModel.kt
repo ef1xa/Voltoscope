@@ -488,6 +488,20 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setStartOnBoot(enabled: Boolean) {
+        viewModelScope.launch { repository.preferences.setStartOnBoot(enabled) }
+        AppLogger.info("Boot", "Start on boot ${if (enabled) "enabled" else "disabled"}")
+        _uiState.update {
+            it.copy(
+                statusToastMessage = if (enabled) {
+                    "VoltScope will auto-start on boot"
+                } else {
+                    "Start on boot disabled"
+                }
+            )
+        }
+    }
+
     fun whitelistBatteryOptimizationViaRoot() {
         viewModelScope.launch {
             if (!_uiState.value.rootInfo.isGranted) {

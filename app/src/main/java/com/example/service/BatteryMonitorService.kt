@@ -827,6 +827,7 @@ class BatteryMonitorService : Service() {
                 setTextViewTextSize(R.id.notif_row_rates, TypedValue.COMPLEX_UNIT_SP, ratesSp)
                 setTextColor(R.id.notif_row_rates, themeColors.secondaryText)
 
+                val socLineColor = socColorForLevel(snapshot.levelPercent)
                 setProgressBar(
                     R.id.notif_battery_progress,
                     100,
@@ -837,7 +838,7 @@ class BatteryMonitorService : Service() {
                     setColorStateList(
                         R.id.notif_battery_progress,
                         "setProgressTintList",
-                        ColorStateList.valueOf(themeColors.accent)
+                        ColorStateList.valueOf(socLineColor)
                     )
                     setColorStateList(
                         R.id.notif_battery_progress,

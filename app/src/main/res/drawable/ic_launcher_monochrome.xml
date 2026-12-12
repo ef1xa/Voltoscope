@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Battery terminal cap (Material 3 pill inside 66dp safe zone) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47.25,25 L60.75,25 C61.99,25 63,26.01 63,27.25 C63,28.49 61.99,29.5 60.75,29.5 L47.25,29.5 C46.01,29.5 45,28.49 45,27.25 C45,26.01 46.01,25 47.25,25 Z" />
+
+    <!-- Rounded M3 battery body with centered negative-space lightning bolt cutout -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M42,32 L66,32 C70.42,32 74,35.58 74,40 L74,74 C74,78.42 70.42,82 66,82 L42,82 C37.58,82 34,78.42 34,74 L34,40 C34,35.58 37.58,32 42,32 Z M56.5,42 L44.5,58.5 L53.5,58.5 L51.5,72 L63.5,55.5 L54.5,55.5 Z" />
+</vector>

@@ -81,6 +81,7 @@ fun KernelRootScreen(
     onSelectCardCornerStyle: (AppCardCornerStyle) -> Unit,
     onSelectSurfaceStyle: (AppSurfaceStyle) -> Unit,
     onToggleKeepAliveBackground: (Boolean) -> Unit,
+    onToggleStartOnBoot: (Boolean) -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
     onWhitelistBatteryOptViaRoot: () -> Unit,
     onToggleNativeNotification: (Boolean) -> Unit,
@@ -154,11 +155,13 @@ fun KernelRootScreen(
                 item(key = "background_protection_card") {
                     BackgroundProtectionCard(
                         keepAliveEnabled = uiState.settings.keepAliveBackground,
+                        startOnBootEnabled = uiState.settings.startOnBoot,
                         isServiceRunning = uiState.isBgServiceRunning,
                         isIgnoringBatteryOptimizations = uiState.isIgnoringBatteryOptimizations,
                         isRootGranted = root.isGranted,
                         samplingIntervalMs = uiState.settings.samplingIntervalMs,
                         onToggleKeepAlive = onToggleKeepAliveBackground,
+                        onToggleStartOnBoot = onToggleStartOnBoot,
                         onSelectSamplingInterval = onSelectSamplingInterval,
                         onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
                         onWhitelistViaRoot = onWhitelistBatteryOptViaRoot

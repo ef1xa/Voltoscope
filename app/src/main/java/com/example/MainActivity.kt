@@ -580,6 +580,7 @@ private fun VoltScopeAppContent(
                                     onSelectCardCornerStyle = viewModel::setCardCornerStyle,
                                     onSelectSurfaceStyle = viewModel::setSurfaceStyle,
                                     onToggleKeepAliveBackground = handleKeepAliveToggle,
+                                    onToggleStartOnBoot = viewModel::setStartOnBoot,
                                     onOpenBatteryOptimizationSettings = openBatteryOptimizationSettings,
                                     onWhitelistBatteryOptViaRoot = viewModel::whitelistBatteryOptimizationViaRoot,
                                     onToggleNativeNotification = handleNativeNotificationToggle,

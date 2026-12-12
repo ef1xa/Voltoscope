@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,11 +61,13 @@ import kotlin.math.roundToInt
 @Composable
 fun BackgroundProtectionCard(
     keepAliveEnabled: Boolean,
+    startOnBootEnabled: Boolean,
     isServiceRunning: Boolean,
     isIgnoringBatteryOptimizations: Boolean,
     isRootGranted: Boolean,
     samplingIntervalMs: Long,
     onToggleKeepAlive: (Boolean) -> Unit,
+    onToggleStartOnBoot: (Boolean) -> Unit,
     onSelectSamplingInterval: (Long) -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
     onWhitelistViaRoot: () -> Unit,
@@ -122,6 +125,34 @@ fun BackgroundProtectionCard(
                 checked = monitorActive,
                 onCheckedChange = onToggleKeepAlive,
                 modifier = Modifier.testTag("keep_alive_background_switch")
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Start on boot",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Automatically restore monitoring, pinned notification & charge limit after reboot",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Switch(
+                checked = startOnBootEnabled,
+                onCheckedChange = onToggleStartOnBoot,
+                modifier = Modifier.testTag("start_on_boot_switch")
             )
         }
 
@@ -371,7 +402,10 @@ fun NativeNotificationCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                // Horizontal battery progress bar in app accent color
+                // Dynamic horizontal battery line shifting color with state of charge (crimson -> amber -> emerald)
+                val socLineColor = Color(
+                    com.example.service.BatteryMonitorService.socColorForLevel(liveSnapshot.levelPercent)
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -385,7 +419,7 @@ fun NativeNotificationCard(
                             .fillMaxWidth(previewProgress)
                             .height(4.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(sem.pillAccent)
+                            .background(socLineColor)
                     )
                 }
 

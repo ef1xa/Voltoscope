@@ -99,6 +99,7 @@ data class TelemetrySettings(
     val appFontScale: Float = 1.0f,
     val notificationFontSizeSp: Int = 13,
     val keepAliveBackground: Boolean = false,
+    val startOnBoot: Boolean = true,
     val nativeNotificationEnabled: Boolean = false,
     val lockscreenNotificationEnabled: Boolean = true,
     val notificationUpdateIntervalMs: Long = 1_000L,
@@ -135,6 +136,7 @@ class TelemetryPreferences(private val context: Context) {
         val APP_FONT_SCALE = floatPreferencesKey("app_font_scale")
         val NOTIFICATION_FONT_SIZE_SP = intPreferencesKey("notification_font_size_sp")
         val KEEP_ALIVE_BG = booleanPreferencesKey("keep_alive_background")
+        val START_ON_BOOT = booleanPreferencesKey("start_on_boot")
         val NATIVE_NOTIF_ENABLED = booleanPreferencesKey("native_notification_enabled")
         val LOCKSCREEN_NOTIF_ENABLED = booleanPreferencesKey("lockscreen_notification_enabled")
         val NOTIF_UPDATE_INTERVAL_MS = longPreferencesKey("notif_update_interval_ms_v2")
@@ -170,6 +172,7 @@ class TelemetryPreferences(private val context: Context) {
             appFontScale = (prefs[Keys.APP_FONT_SCALE] ?: 1.0f).coerceIn(0.75f, 1.35f),
             notificationFontSizeSp = (prefs[Keys.NOTIFICATION_FONT_SIZE_SP] ?: 13).coerceIn(10, 20),
             keepAliveBackground = prefs[Keys.KEEP_ALIVE_BG] ?: false,
+            startOnBoot = prefs[Keys.START_ON_BOOT] ?: true,
             nativeNotificationEnabled = prefs[Keys.NATIVE_NOTIF_ENABLED] ?: false,
             lockscreenNotificationEnabled = prefs[Keys.LOCKSCREEN_NOTIF_ENABLED] ?: true,
             notificationUpdateIntervalMs = (prefs[Keys.NOTIF_UPDATE_INTERVAL_MS] ?: 1_000L).coerceIn(1_000L, 60_000L),
@@ -232,6 +235,10 @@ class TelemetryPreferences(private val context: Context) {
 
     suspend fun setKeepAliveBackground(enabled: Boolean) {
         context.telemetryDataStore.edit { it[Keys.KEEP_ALIVE_BG] = enabled }
+    }
+
+    suspend fun setStartOnBoot(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.START_ON_BOOT] = enabled }
     }
 
     suspend fun setNativeNotificationEnabled(enabled: Boolean) {
