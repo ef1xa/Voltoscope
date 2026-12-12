@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -92,10 +93,6 @@ fun AlertsConfigScreen(
     onClearAlerts: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val sem = LocalTelemetryColors.current
-    val settings = uiState.settings
-    val snap = uiState.liveSnapshot
-
     BackHandler { onClose() }
 
     LazyColumn(
@@ -103,21 +100,72 @@ fun AlertsConfigScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Master Switch Card
-        item(key = "alerts_header") {
-            TelemetryCard(accentGlow = if (settings.alertsEnabled) sem.amber else null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SectionHeader(
-                        title = "Battery Alerts",
-                        subtitle = "Smart charge milestones, unplug warnings, heat & drain alerts",
-                        icon = Icons.Filled.NotificationsActive,
-                        accentColor = sem.amber,
-                        modifier = Modifier.weight(1f)
-                    )
+        batteryAlertsSettingsItems(
+            uiState = uiState,
+            alertHistory = alertHistory,
+            hasNotificationPermission = hasNotificationPermission,
+            onRequestNotificationPermission = onRequestNotificationPermission,
+            onClose = onClose,
+            onToggleAlertsEnabled = onToggleAlertsEnabled,
+            onThermalThresholdChange = onThermalThresholdChange,
+            onHighDrainThresholdChange = onHighDrainThresholdChange,
+            onToggleChargeTarget = onToggleChargeTarget,
+            onChargeTargetPercentChange = onChargeTargetPercentChange,
+            onToggleFullChargeAlert = onToggleFullChargeAlert,
+            onToggleLowBatteryAlert = onToggleLowBatteryAlert,
+            onLowBatteryThresholdChange = onLowBatteryThresholdChange,
+            onToggleUnplugAlert = onToggleUnplugAlert,
+            onToggleUnplugOnlyBelowTarget = onToggleUnplugOnlyBelowTarget,
+            onSelectAlertFeedbackMode = onSelectAlertFeedbackMode,
+            onToggleRespectQuietDnd = onToggleRespectQuietDnd,
+            onTestMilestoneAlert = onTestMilestoneAlert,
+            onClearAlerts = onClearAlerts
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+fun LazyListScope.batteryAlertsSettingsItems(
+    uiState: TelemetryUiState,
+    alertHistory: List<TelemetryAlertEvent>,
+    hasNotificationPermission: Boolean,
+    onRequestNotificationPermission: () -> Unit,
+    onClose: (() -> Unit)? = null,
+    onToggleAlertsEnabled: (Boolean) -> Unit,
+    onThermalThresholdChange: (Double) -> Unit,
+    onHighDrainThresholdChange: (Double) -> Unit,
+    onToggleChargeTarget: (Boolean) -> Unit,
+    onChargeTargetPercentChange: (Int) -> Unit,
+    onToggleFullChargeAlert: (Boolean) -> Unit,
+    onToggleLowBatteryAlert: (Boolean) -> Unit,
+    onLowBatteryThresholdChange: (Int) -> Unit,
+    onToggleUnplugAlert: (Boolean) -> Unit,
+    onToggleUnplugOnlyBelowTarget: (Boolean) -> Unit,
+    onSelectAlertFeedbackMode: (AlertFeedbackMode) -> Unit,
+    onToggleRespectQuietDnd: (Boolean) -> Unit,
+    onTestMilestoneAlert: () -> Unit,
+    onClearAlerts: () -> Unit
+) {
+    val settings = uiState.settings
+    val snap = uiState.liveSnapshot
+
+    // 1. Master Switch Card
+    item(key = "alerts_header") {
+        val sem = LocalTelemetryColors.current
+        TelemetryCard(accentGlow = if (settings.alertsEnabled) sem.amber else null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionHeader(
+                    title = "Battery Alerts",
+                    subtitle = "Smart charge milestones, unplug warnings, heat & drain alerts",
+                    icon = Icons.Filled.NotificationsActive,
+                    accentColor = sem.amber,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onClose != null) {
                     IconButton(
                         onClick = onClose,
                         modifier = Modifier.testTag("close_alerts_panel_button")
@@ -129,6 +177,7 @@ fun AlertsConfigScreen(
                         )
                     }
                 }
+            }
 
                 Spacer(modifier = Modifier.height(14.dp))
                 HorizontalDivider(color = sem.border.copy(alpha = 0.5f))
@@ -179,6 +228,7 @@ fun AlertsConfigScreen(
 
         // 2. Smart Battery Milestones & Unplug Alerts Card
         item(key = "alerts_milestones") {
+            val sem = LocalTelemetryColors.current
             val activeMilestonesCount = listOf(
                 settings.chargeTargetEnabled,
                 settings.fullChargeAlertEnabled,
@@ -484,6 +534,7 @@ fun AlertsConfigScreen(
 
         // 3. Safety Threshold Rules Card (Heat + Drain)
         item(key = "alerts_thresholds") {
+            val sem = LocalTelemetryColors.current
             var thermalSliderValue by remember(settings.thermalThresholdC) {
                 mutableFloatStateOf(settings.thermalThresholdC.toFloat())
             }
@@ -651,6 +702,7 @@ fun AlertsConfigScreen(
 
         // 4. Triggered Alert History
         item(key = "alerts_history_header") {
+            val sem = LocalTelemetryColors.current
             SectionHeader(
                 title = "Recent Alerts",
                 subtitle = "${alertHistory.size} recorded events",
@@ -685,6 +737,7 @@ fun AlertsConfigScreen(
             }
         } else {
             items(items = alertHistory, key = { it.id }) { event ->
+                val sem = LocalTelemetryColors.current
                 val color = when (event.type) {
                     AlertType.THERMAL -> sem.crimson
                     AlertType.HIGH_DRAIN -> sem.amber
@@ -721,5 +774,4 @@ fun AlertsConfigScreen(
                 }
             }
         }
-    }
 }

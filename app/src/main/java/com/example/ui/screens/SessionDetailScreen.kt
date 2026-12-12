@@ -68,6 +68,7 @@ import kotlin.math.roundToInt
 
 private enum class SessionChartMetric(val label: String, val unit: String) {
     LEVEL("Level", "%"),
+    MAH("mAh", "mAh"),
     POWER("Power", "W"),
     CURRENT("Current", "mA"),
     TEMP("Temp", "°C"),
@@ -135,8 +136,13 @@ fun SessionDetailScreen(
 
     val isSyntheticFallback = samples.size < 2
 
+    val cumulativeMahSeries = remember(plotSamples, session.mahDelta, session.id) {
+        computeCumulativeMahSeries(plotSamples, session.mahDelta)
+    }
+
     val metricColor = when (selectedMetric) {
         SessionChartMetric.LEVEL -> sessionAccent
+        SessionChartMetric.MAH -> sem.amber
         SessionChartMetric.POWER -> sem.emerald
         SessionChartMetric.CURRENT -> sem.cyan
         SessionChartMetric.TEMP -> sem.crimson
@@ -144,6 +150,7 @@ fun SessionDetailScreen(
     }
 
     val activeSample = plotSamples.getOrNull(scrubbedIndex)
+    val activeSampleIndex = if (scrubbedIndex in plotSamples.indices) scrubbedIndex else plotSamples.lastIndex
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -241,6 +248,7 @@ fun SessionDetailScreen(
                     SessionChartMetric.entries.forEach { metric ->
                         val chipColor = when (metric) {
                             SessionChartMetric.LEVEL -> sessionAccent
+                            SessionChartMetric.MAH -> sem.amber
                             SessionChartMetric.POWER -> sem.emerald
                             SessionChartMetric.CURRENT -> sem.cyan
                             SessionChartMetric.TEMP -> sem.crimson
@@ -263,6 +271,7 @@ fun SessionDetailScreen(
 
                 // Scrub readout banner
                 val inspectPoint = activeSample ?: plotSamples.lastOrNull()
+                val inspectMah = cumulativeMahSeries.getOrNull(activeSampleIndex) ?: 0.0
                 if (inspectPoint != null) {
                     Row(
                         modifier = Modifier
@@ -284,7 +293,12 @@ fun SessionDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = formatMetricValue(inspectPoint, selectedMetric),
+                                text = formatMetricValue(
+                                    sample = inspectPoint,
+                                    metric = selectedMetric,
+                                    cumulativeMah = inspectMah,
+                                    isCharging = session.isCharging
+                                ),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontFamily = JetBrainsMonoFamily,
                                     fontWeight = FontWeight.Bold
@@ -296,10 +310,10 @@ fun SessionDetailScreen(
                             Text(
                                 text = String.format(
                                     Locale.US,
-                                    "%d%% · %.2f W · %.0f mA",
+                                    "%d%% · %.0f mAh · %.2f W",
                                     inspectPoint.levelPercent,
-                                    abs(inspectPoint.powerWatts),
-                                    abs(inspectPoint.currentMa)
+                                    inspectMah,
+                                    abs(inspectPoint.powerWatts)
                                 ),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFamily),
                                 color = MaterialTheme.colorScheme.onSurface
@@ -307,7 +321,8 @@ fun SessionDetailScreen(
                             Text(
                                 text = String.format(
                                     Locale.US,
-                                    "%.3f V · %.1f°C",
+                                    "%.0f mA · %.3f V · %.1f°C",
+                                    abs(inspectPoint.currentMa),
                                     inspectPoint.voltageMv / 1000.0,
                                     inspectPoint.temperatureC
                                 ),
@@ -336,6 +351,7 @@ fun SessionDetailScreen(
                 } else {
                     InteractiveSessionLineChart(
                         samples = plotSamples,
+                        cumulativeMahSeries = cumulativeMahSeries,
                         metric = selectedMetric,
                         lineColor = metricColor,
                         gridColor = sem.border.copy(alpha = 0.45f),
@@ -423,6 +439,7 @@ fun SessionDetailScreen(
 @Composable
 private fun InteractiveSessionLineChart(
     samples: List<BatterySampleEntity>,
+    cumulativeMahSeries: List<Double>,
     metric: SessionChartMetric,
     lineColor: Color,
     gridColor: Color,
@@ -431,8 +448,10 @@ private fun InteractiveSessionLineChart(
     onSelectIndex: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val values = remember(samples, metric) {
-        samples.map { extractMetricValue(it, metric) }
+    val values = remember(samples, cumulativeMahSeries, metric) {
+        samples.indices.map { i ->
+            extractMetricValue(samples[i], metric, cumulativeMahSeries.getOrElse(i) { 0.0 })
+        }
     }
     val rawMin = values.minOrNull() ?: 0.0
     val rawMax = values.maxOrNull() ?: 100.0
@@ -442,6 +461,10 @@ private fun InteractiveSessionLineChart(
                 val lo = (rawMin - 5.0).coerceAtLeast(0.0)
                 val hi = (rawMax + 5.0).coerceAtMost(100.0)
                 if (hi - lo < 10.0) 0.0 to 100.0 else lo to hi
+            }
+            SessionChartMetric.MAH -> {
+                val hi = (rawMax * 1.12).coerceAtLeast(10.0)
+                0.0 to hi
             }
             SessionChartMetric.POWER, SessionChartMetric.CURRENT -> {
                 val hi = (rawMax * 1.12).coerceAtLeast(rawMin + 1.0)
@@ -628,16 +651,60 @@ private fun InteractiveSessionLineChart(
     }
 }
 
-private fun extractMetricValue(sample: BatterySampleEntity, metric: SessionChartMetric): Double = when (metric) {
+private fun computeCumulativeMahSeries(
+    samples: List<BatterySampleEntity>,
+    sessionTotalMah: Double
+): List<Double> {
+    if (samples.isEmpty()) return emptyList()
+    val raw = MutableList(samples.size) { 0.0 }
+    for (i in 1 until samples.size) {
+        val dtMs = (samples[i].timestampMs - samples[i - 1].timestampMs).coerceAtLeast(0L)
+        val avgMa = (abs(samples[i - 1].currentMa) + abs(samples[i].currentMa)) / 2.0
+        raw[i] = raw[i - 1] + avgMa * (dtMs / 3_600_000.0)
+    }
+    val rawTotal = raw.lastOrNull() ?: 0.0
+    val targetTotal = sessionTotalMah.coerceAtLeast(0.0)
+    return when {
+        targetTotal > 0.5 && rawTotal > 0.5 -> {
+            val scale = targetTotal / rawTotal
+            raw.map { it * scale }
+        }
+        targetTotal > 0.5 && samples.size >= 2 -> {
+            val startTs = samples.first().timestampMs
+            val span = (samples.last().timestampMs - startTs).coerceAtLeast(1L).toDouble()
+            samples.map { sample ->
+                val frac = ((sample.timestampMs - startTs) / span).coerceIn(0.0, 1.0)
+                targetTotal * frac
+            }
+        }
+        else -> raw
+    }
+}
+
+private fun extractMetricValue(
+    sample: BatterySampleEntity,
+    metric: SessionChartMetric,
+    cumulativeMah: Double
+): Double = when (metric) {
     SessionChartMetric.LEVEL -> sample.levelPercent.toDouble()
+    SessionChartMetric.MAH -> cumulativeMah
     SessionChartMetric.POWER -> abs(sample.powerWatts)
     SessionChartMetric.CURRENT -> abs(sample.currentMa)
     SessionChartMetric.TEMP -> sample.temperatureC
     SessionChartMetric.VOLTAGE -> sample.voltageMv / 1000.0
 }
 
-private fun formatMetricValue(sample: BatterySampleEntity, metric: SessionChartMetric): String = when (metric) {
+private fun formatMetricValue(
+    sample: BatterySampleEntity,
+    metric: SessionChartMetric,
+    cumulativeMah: Double,
+    isCharging: Boolean
+): String = when (metric) {
     SessionChartMetric.LEVEL -> "${sample.levelPercent}%"
+    SessionChartMetric.MAH -> {
+        val sign = if (cumulativeMah < 0.5) "" else if (isCharging) "+" else "-"
+        "$sign${FormatUtils.formatMah(cumulativeMah)}"
+    }
     SessionChartMetric.POWER -> String.format(Locale.US, "%.2f W", abs(sample.powerWatts))
     SessionChartMetric.CURRENT -> String.format(Locale.US, "%.0f mA", abs(sample.currentMa))
     SessionChartMetric.TEMP -> String.format(Locale.US, "%.1f °C", sample.temperatureC)
@@ -646,6 +713,11 @@ private fun formatMetricValue(sample: BatterySampleEntity, metric: SessionChartM
 
 private fun formatAxisTick(value: Double, metric: SessionChartMetric): String = when (metric) {
     SessionChartMetric.LEVEL -> "${value.roundToInt()}%"
+    SessionChartMetric.MAH -> if (value >= 1000.0) {
+        String.format(Locale.US, "%.1fk", value / 1000.0)
+    } else {
+        String.format(Locale.US, "%.0f", value)
+    }
     SessionChartMetric.POWER -> String.format(Locale.US, "%.0fW", value)
     SessionChartMetric.CURRENT -> String.format(Locale.US, "%.0f", value)
     SessionChartMetric.TEMP -> String.format(Locale.US, "%.0f°", value)

@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AlertFeedbackMode
 import com.example.data.AppAccentPreset
 import com.example.data.AppCardCornerStyle
 import com.example.data.AppFontType
@@ -45,6 +46,7 @@ import com.example.data.AppSurfaceStyle
 import com.example.data.AppThemeMode
 import com.example.telemetry.AppLogEntry
 import com.example.telemetry.RootState
+import com.example.telemetry.TelemetryAlertEvent
 import com.example.ui.TelemetryUiState
 import com.example.ui.components.RootChargingControlCard
 import com.example.ui.components.SectionHeader
@@ -63,6 +65,7 @@ import com.example.ui.theme.LocalTelemetryColors
 @Composable
 fun KernelRootScreen(
     uiState: TelemetryUiState,
+    alertHistory: List<TelemetryAlertEvent>,
     appLogs: List<AppLogEntry>,
     hasNotificationPermission: Boolean,
     onSelectSystemSection: (Int) -> Unit,
@@ -70,7 +73,6 @@ fun KernelRootScreen(
     onTogglePreferRoot: (Boolean) -> Unit,
     onResetBatteryStats: () -> Unit,
     onSelectSamplingInterval: (Long) -> Unit,
-    onOpenAlerts: () -> Unit,
     onSelectThemeMode: (AppThemeMode) -> Unit,
     onSelectPopularTheme: (AppPopularTheme) -> Unit,
     onToggleAmoledPureBlack: (Boolean) -> Unit,
@@ -91,6 +93,20 @@ fun KernelRootScreen(
     onToggleNotifElectrical: (Boolean) -> Unit,
     onToggleNotifTempVoltage: (Boolean) -> Unit,
     onToggleNotifEta: (Boolean) -> Unit,
+    onToggleAlertsEnabled: (Boolean) -> Unit,
+    onThermalThresholdChange: (Double) -> Unit,
+    onHighDrainThresholdChange: (Double) -> Unit,
+    onToggleChargeTarget: (Boolean) -> Unit,
+    onChargeTargetPercentChange: (Int) -> Unit,
+    onToggleFullChargeAlert: (Boolean) -> Unit,
+    onToggleLowBatteryAlert: (Boolean) -> Unit,
+    onLowBatteryThresholdChange: (Int) -> Unit,
+    onToggleUnplugAlert: (Boolean) -> Unit,
+    onToggleUnplugOnlyBelowTarget: (Boolean) -> Unit,
+    onSelectAlertFeedbackMode: (AlertFeedbackMode) -> Unit,
+    onToggleRespectQuietDnd: (Boolean) -> Unit,
+    onTestMilestoneAlert: () -> Unit,
+    onClearAlerts: () -> Unit,
     onToggleRootChargeLimit: (Boolean) -> Unit,
     onSelectRootChargeLimitPercent: (Int) -> Unit,
     onToggleRootThermalPause: (Boolean) -> Unit,
@@ -289,7 +305,7 @@ fun KernelRootScreen(
             }
 
             1 -> {
-                // Dedicated Notifications section (all notification & alert controls in one place)
+                // Dedicated Notifications & Battery Alerts section (all notification controls unified in Settings)
                 item(key = "native_notification_card") {
                     NativeNotificationCard(
                         settings = uiState.settings,
@@ -306,12 +322,27 @@ fun KernelRootScreen(
                     )
                 }
 
-                item(key = "battery_alerts_card") {
-                    BatteryAlertsSettingsCard(
-                        alertsEnabled = uiState.settings.alertsEnabled,
-                        onOpenAlerts = onOpenAlerts
-                    )
-                }
+                batteryAlertsSettingsItems(
+                    uiState = uiState,
+                    alertHistory = alertHistory,
+                    hasNotificationPermission = hasNotificationPermission,
+                    onRequestNotificationPermission = onRequestNotificationPermission,
+                    onClose = null,
+                    onToggleAlertsEnabled = onToggleAlertsEnabled,
+                    onThermalThresholdChange = onThermalThresholdChange,
+                    onHighDrainThresholdChange = onHighDrainThresholdChange,
+                    onToggleChargeTarget = onToggleChargeTarget,
+                    onChargeTargetPercentChange = onChargeTargetPercentChange,
+                    onToggleFullChargeAlert = onToggleFullChargeAlert,
+                    onToggleLowBatteryAlert = onToggleLowBatteryAlert,
+                    onLowBatteryThresholdChange = onLowBatteryThresholdChange,
+                    onToggleUnplugAlert = onToggleUnplugAlert,
+                    onToggleUnplugOnlyBelowTarget = onToggleUnplugOnlyBelowTarget,
+                    onSelectAlertFeedbackMode = onSelectAlertFeedbackMode,
+                    onToggleRespectQuietDnd = onToggleRespectQuietDnd,
+                    onTestMilestoneAlert = onTestMilestoneAlert,
+                    onClearAlerts = onClearAlerts
+                )
             }
 
             2 -> {

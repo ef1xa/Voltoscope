@@ -85,7 +85,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.telemetry.AppLogger
 import com.example.ui.AppDestination
 import com.example.ui.TelemetryViewModel
-import com.example.ui.screens.AlertsConfigScreen
 import com.example.ui.screens.AppConsumptionScreen
 import com.example.ui.screens.BatteryHealthScreen
 import com.example.ui.screens.ChartsLabScreen
@@ -337,11 +336,12 @@ private fun VoltScopeAppContent(
         Unit
     }
 
+    val isViewingNotifsSettings = uiState.activeTab == AppDestination.KERNEL && uiState.systemSectionIndex == 1
+
     BackHandler(
         enabled = uiState.activeTab != AppDestination.LIVE &&
             uiState.inspectedApp == null &&
-            uiState.inspectedSession == null &&
-            !uiState.showAlertsPanel
+            uiState.inspectedSession == null
     ) {
         viewModel.selectTab(AppDestination.LIVE)
     }
@@ -357,7 +357,6 @@ private fun VoltScopeAppContent(
     }
 
     val topBarTitle = when {
-        uiState.showAlertsPanel -> "Battery Alerts"
         uiState.inspectedSession != null -> if (uiState.inspectedSession?.isCharging == true) "Charging Graph" else "Discharge Graph"
         uiState.inspectedApp != null -> uiState.inspectedApp?.appName ?: "App Details"
         uiState.activeTab == AppDestination.LIVE -> stringResource(R.string.app_name)
@@ -386,7 +385,7 @@ private fun VoltScopeAppContent(
                     },
                     actions = {
                         IconButton(
-                            onClick = { viewModel.setShowAlertsPanel(!uiState.showAlertsPanel) },
+                            onClick = { viewModel.openSystemSection(1) },
                             modifier = Modifier.testTag("top_bar_alerts_button")
                         ) {
                             BadgedBox(
@@ -402,13 +401,13 @@ private fun VoltScopeAppContent(
                                 }
                             ) {
                                 Icon(
-                                    imageVector = if (uiState.showAlertsPanel || alertHistory.isNotEmpty()) {
+                                    imageVector = if (isViewingNotifsSettings || alertHistory.isNotEmpty()) {
                                         Icons.Filled.NotificationsActive
                                     } else {
                                         Icons.Outlined.Notifications
                                     },
-                                    contentDescription = "Battery alerts",
-                                    tint = if (uiState.showAlertsPanel) sem.amber
+                                    contentDescription = "Battery notification settings",
+                                    tint = if (isViewingNotifsSettings) sem.amber
                                     else if (alertHistory.isNotEmpty()) sem.crimson
                                     else MaterialTheme.colorScheme.onSurface
                                 )
@@ -423,7 +422,7 @@ private fun VoltScopeAppContent(
                 )
             },
             bottomBar = {
-                if (!useRail && !uiState.showAlertsPanel) {
+                if (!useRail) {
                     NavigationBar(
                         containerColor = MaterialTheme.colorScheme.surface,
                         tonalElevation = 0.dp
@@ -466,7 +465,7 @@ private fun VoltScopeAppContent(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                if (useRail && !uiState.showAlertsPanel) {
+                if (useRail) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxHeight()
@@ -504,13 +503,98 @@ private fun VoltScopeAppContent(
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
-                        if (uiState.showAlertsPanel) {
-                            AlertsConfigScreen(
+                        when (uiState.activeTab) {
+                            AppDestination.LIVE -> LiveDashboardScreen(
+                                uiState = uiState,
+                                oscilloscopeSamples = liveSamples,
+                                sessionHistory = sessionHistory,
+                                onProbeRoot = viewModel::recheckRootPrivileges,
+                                onTogglePause = viewModel::toggleSamplingPaused,
+                                onToggleBgService = handleBgServiceToggle,
+                                onSelectSamplingInterval = viewModel::setSamplingInterval,
+                                onResetChargeSession = viewModel::resetChargeSession,
+                                onResetChargerPeak = viewModel::resetChargerSpeedPeak,
+                                onOpenAlerts = { viewModel.openSystemSection(1) },
+                                onOpenAppsTab = { viewModel.selectTab(AppDestination.APPS) },
+                                onOpenHealthTab = { viewModel.selectTab(AppDestination.HEALTH) },
+                                onOpenChartsTab = { viewModel.openAnalyticsSection(0) },
+                                onOpenKernelTab = { viewModel.openAnalyticsSection(1) },
+                                onSelectApp = viewModel::inspectApp
+                            )
+                            AppDestination.APPS -> AppConsumptionScreen(
+                                uiState = uiState,
+                                onOpenUsageAccessSettings = openUsageSettings,
+                                onGrantUsageAccessViaRoot = viewModel::grantUsageAccessViaRoot,
+                                onOpenOwnAppInfo = { openAppSystemSettings(context.packageName) },
+                                onRefreshApps = viewModel::refreshAppUsageNow,
+                                onFilterChange = viewModel::setAppFilterMode,
+                                onSortChange = viewModel::setAppSortMode,
+                                onSearchChange = viewModel::setAppSearchQuery,
+                                onToggleSystemApps = viewModel::setShowSystemApps,
+                                onSelectApp = viewModel::inspectApp,
+                                onOpenAppSystemSettings = openAppSystemSettings
+                            )
+                            AppDestination.HEALTH -> BatteryHealthScreen(
+                                uiState = uiState,
+                                onRefreshDiagnostics = viewModel::refreshKernelNow,
+                                onResetChargerPeak = viewModel::resetChargerSpeedPeak
+                            )
+                            AppDestination.CHARTS -> {
+                                val inspectedSession = uiState.inspectedSession
+                                if (inspectedSession != null) {
+                                    SessionDetailScreen(
+                                        session = inspectedSession,
+                                        samples = uiState.inspectedSessionSamples,
+                                        isLoading = uiState.isLoadingSessionSamples,
+                                        onClose = { viewModel.inspectSession(null) }
+                                    )
+                                } else {
+                                    ChartsLabScreen(
+                                        uiState = uiState,
+                                        sessionHistory = sessionHistory,
+                                        onSelectAnalyticsSection = viewModel::selectAnalyticsSection,
+                                        onSelectSessionFilter = viewModel::setSessionFilterMode,
+                                        onSelectSession = viewModel::inspectSession,
+                                        onSaveActiveSessionNow = viewModel::resetChargeSession,
+                                        onDeleteSession = viewModel::deleteSession,
+                                        onClearSessionHistory = viewModel::clearSessionHistory,
+                                        onRefreshKernel = viewModel::refreshKernelNow,
+                                        onForceStopApp = viewModel::forceStopAppViaRoot,
+                                        onRestrictAppBg = viewModel::restrictAppBackgroundViaRoot,
+                                        onOpenAppSettings = openAppSystemSettings
+                                    )
+                                }
+                            }
+                            AppDestination.KERNEL -> KernelRootScreen(
                                 uiState = uiState,
                                 alertHistory = alertHistory,
+                                appLogs = appLogs,
                                 hasNotificationPermission = hasNotifPermission,
+                                onSelectSystemSection = viewModel::selectSystemSection,
+                                onProbeRoot = viewModel::recheckRootPrivileges,
+                                onTogglePreferRoot = viewModel::setPreferRootProbes,
+                                onResetBatteryStats = viewModel::resetRootBatteryStats,
+                                onSelectSamplingInterval = viewModel::setSamplingInterval,
+                                onSelectThemeMode = viewModel::setThemeMode,
+                                onSelectPopularTheme = viewModel::setPopularTheme,
+                                onToggleAmoledPureBlack = viewModel::setAmoledPureBlack,
+                                onSelectFontType = viewModel::setFontType,
+                                onSelectAppFontScale = viewModel::setAppFontScale,
+                                onSelectNotificationFontSizeSp = viewModel::setNotificationFontSizeSp,
+                                onSelectAccentPreset = viewModel::setAccentPreset,
+                                onSelectCardCornerStyle = viewModel::setCardCornerStyle,
+                                onSelectSurfaceStyle = viewModel::setSurfaceStyle,
+                                onToggleKeepAliveBackground = handleKeepAliveToggle,
+                                onToggleStartOnBoot = viewModel::setStartOnBoot,
+                                onOpenBatteryOptimizationSettings = openBatteryOptimizationSettings,
+                                onWhitelistBatteryOptViaRoot = viewModel::whitelistBatteryOptimizationViaRoot,
+                                onToggleNativeNotification = handleNativeNotificationToggle,
+                                onToggleLockscreenNotification = viewModel::setLockscreenNotificationEnabled,
+                                onSelectNotificationUpdateInterval = viewModel::setNotificationUpdateInterval,
                                 onRequestNotificationPermission = requestAlertNotifPermission,
-                                onClose = { viewModel.setShowAlertsPanel(false) },
+                                onToggleNotifElectrical = viewModel::setNotifShowElectrical,
+                                onToggleNotifTempVoltage = viewModel::setNotifShowTempVoltage,
+                                onToggleNotifEta = viewModel::setNotifShowEta,
                                 onToggleAlertsEnabled = viewModel::setAlertsEnabled,
                                 onThermalThresholdChange = viewModel::setThermalThresholdC,
                                 onHighDrainThresholdChange = viewModel::setHighDrainThresholdMa,
@@ -524,112 +608,17 @@ private fun VoltScopeAppContent(
                                 onSelectAlertFeedbackMode = viewModel::setAlertFeedbackMode,
                                 onToggleRespectQuietDnd = viewModel::setRespectQuietDnd,
                                 onTestMilestoneAlert = viewModel::testMilestoneAlert,
-                                onClearAlerts = viewModel::clearAlerts
+                                onClearAlerts = viewModel::clearAlerts,
+                                onToggleRootChargeLimit = viewModel::setRootChargeLimitEnabled,
+                                onSelectRootChargeLimitPercent = viewModel::setRootChargeLimitPercent,
+                                onToggleRootThermalPause = viewModel::setRootThermalChargePauseEnabled,
+                                onSelectRootThermalPauseTemp = viewModel::setRootThermalPauseTempC,
+                                onToggleManualChargePause = viewModel::toggleManualChargePause,
+                                onToggleAppLogger = viewModel::setAppLoggerEnabled,
+                                onCopyAppLogs = copyAppLogs,
+                                onShareAppLogs = shareAppLogs,
+                                onClearAppLogs = viewModel::clearAppLogs
                             )
-                        } else {
-                            when (uiState.activeTab) {
-                                AppDestination.LIVE -> LiveDashboardScreen(
-                                    uiState = uiState,
-                                    oscilloscopeSamples = liveSamples,
-                                    sessionHistory = sessionHistory,
-                                    onProbeRoot = viewModel::recheckRootPrivileges,
-                                    onTogglePause = viewModel::toggleSamplingPaused,
-                                    onToggleBgService = handleBgServiceToggle,
-                                    onSelectSamplingInterval = viewModel::setSamplingInterval,
-                                    onResetChargeSession = viewModel::resetChargeSession,
-                                    onResetChargerPeak = viewModel::resetChargerSpeedPeak,
-                                    onOpenAlerts = { viewModel.setShowAlertsPanel(true) },
-                                    onOpenAppsTab = { viewModel.selectTab(AppDestination.APPS) },
-                                    onOpenHealthTab = { viewModel.selectTab(AppDestination.HEALTH) },
-                                    onOpenChartsTab = { viewModel.openAnalyticsSection(0) },
-                                    onOpenKernelTab = { viewModel.openAnalyticsSection(1) },
-                                    onSelectApp = viewModel::inspectApp
-                                )
-                                AppDestination.APPS -> AppConsumptionScreen(
-                                    uiState = uiState,
-                                    onOpenUsageAccessSettings = openUsageSettings,
-                                    onGrantUsageAccessViaRoot = viewModel::grantUsageAccessViaRoot,
-                                    onOpenOwnAppInfo = { openAppSystemSettings(context.packageName) },
-                                    onRefreshApps = viewModel::refreshAppUsageNow,
-                                    onFilterChange = viewModel::setAppFilterMode,
-                                    onSortChange = viewModel::setAppSortMode,
-                                    onSearchChange = viewModel::setAppSearchQuery,
-                                    onToggleSystemApps = viewModel::setShowSystemApps,
-                                    onSelectApp = viewModel::inspectApp,
-                                    onOpenAppSystemSettings = openAppSystemSettings
-                                )
-                                AppDestination.HEALTH -> BatteryHealthScreen(
-                                    uiState = uiState,
-                                    onRefreshDiagnostics = viewModel::refreshKernelNow,
-                                    onResetChargerPeak = viewModel::resetChargerSpeedPeak
-                                )
-                                AppDestination.CHARTS -> {
-                                    val inspectedSession = uiState.inspectedSession
-                                    if (inspectedSession != null) {
-                                        SessionDetailScreen(
-                                            session = inspectedSession,
-                                            samples = uiState.inspectedSessionSamples,
-                                            isLoading = uiState.isLoadingSessionSamples,
-                                            onClose = { viewModel.inspectSession(null) }
-                                        )
-                                    } else {
-                                        ChartsLabScreen(
-                                            uiState = uiState,
-                                            sessionHistory = sessionHistory,
-                                            onSelectAnalyticsSection = viewModel::selectAnalyticsSection,
-                                            onSelectSessionFilter = viewModel::setSessionFilterMode,
-                                            onSelectSession = viewModel::inspectSession,
-                                            onSaveActiveSessionNow = viewModel::resetChargeSession,
-                                            onDeleteSession = viewModel::deleteSession,
-                                            onClearSessionHistory = viewModel::clearSessionHistory,
-                                            onRefreshKernel = viewModel::refreshKernelNow,
-                                            onForceStopApp = viewModel::forceStopAppViaRoot,
-                                            onRestrictAppBg = viewModel::restrictAppBackgroundViaRoot,
-                                            onOpenAppSettings = openAppSystemSettings
-                                        )
-                                    }
-                                }
-                                AppDestination.KERNEL -> KernelRootScreen(
-                                    uiState = uiState,
-                                    appLogs = appLogs,
-                                    hasNotificationPermission = hasNotifPermission,
-                                    onSelectSystemSection = viewModel::selectSystemSection,
-                                    onProbeRoot = viewModel::recheckRootPrivileges,
-                                    onTogglePreferRoot = viewModel::setPreferRootProbes,
-                                    onResetBatteryStats = viewModel::resetRootBatteryStats,
-                                    onSelectSamplingInterval = viewModel::setSamplingInterval,
-                                    onOpenAlerts = { viewModel.setShowAlertsPanel(true) },
-                                    onSelectThemeMode = viewModel::setThemeMode,
-                                    onSelectPopularTheme = viewModel::setPopularTheme,
-                                    onToggleAmoledPureBlack = viewModel::setAmoledPureBlack,
-                                    onSelectFontType = viewModel::setFontType,
-                                    onSelectAppFontScale = viewModel::setAppFontScale,
-                                    onSelectNotificationFontSizeSp = viewModel::setNotificationFontSizeSp,
-                                    onSelectAccentPreset = viewModel::setAccentPreset,
-                                    onSelectCardCornerStyle = viewModel::setCardCornerStyle,
-                                    onSelectSurfaceStyle = viewModel::setSurfaceStyle,
-                                    onToggleKeepAliveBackground = handleKeepAliveToggle,
-                                    onToggleStartOnBoot = viewModel::setStartOnBoot,
-                                    onOpenBatteryOptimizationSettings = openBatteryOptimizationSettings,
-                                    onWhitelistBatteryOptViaRoot = viewModel::whitelistBatteryOptimizationViaRoot,
-                                    onToggleNativeNotification = handleNativeNotificationToggle,
-                                    onToggleLockscreenNotification = viewModel::setLockscreenNotificationEnabled,
-                                    onSelectNotificationUpdateInterval = viewModel::setNotificationUpdateInterval,
-                                    onRequestNotificationPermission = requestAlertNotifPermission,
-                                    onToggleNotifElectrical = viewModel::setNotifShowElectrical,
-                                    onToggleNotifTempVoltage = viewModel::setNotifShowTempVoltage,
-                                    onToggleNotifEta = viewModel::setNotifShowEta,
-                                    onToggleRootChargeLimit = viewModel::setRootChargeLimitEnabled,
-                                    onSelectRootChargeLimitPercent = viewModel::setRootChargeLimitPercent,
-                                    onToggleRootThermalPause = viewModel::setRootThermalChargePauseEnabled,
-                                    onSelectRootThermalPauseTemp = viewModel::setRootThermalPauseTempC,
-                                    onToggleManualChargePause = viewModel::toggleManualChargePause,
-                                    onToggleAppLogger = viewModel::setAppLoggerEnabled,
-                                    onCopyAppLogs = copyAppLogs,
-                                    onShareAppLogs = shareAppLogs,
-                                    onClearAppLogs = viewModel::clearAppLogs
-                                )
-                            }
                         }
                     }
                 }
