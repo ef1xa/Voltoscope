@@ -35,6 +35,9 @@ class TelemetryRepository(context: Context) {
     @Volatile
     private var lastPersistedSampleAtMs: Long = 0L
 
+    @Volatile
+    private var lastUnplugResetAtMs: Long = 0L
+
     fun observeSamplesSince(sinceMs: Long): Flow<List<BatterySampleEntity>> =
         sampleDao.observeSamplesSince(sinceMs)
 
@@ -187,6 +190,8 @@ class TelemetryRepository(context: Context) {
     }
 
     suspend fun onChargerUnplugged(timestampMs: Long, useRoot: Boolean) {
+        if (timestampMs - lastUnplugResetAtMs < 10_000L) return
+        lastUnplugResetAtMs = timestampMs
         preferences.setLastUnpluggedAtMs(timestampMs)
         appUsageCollector.markUnplugged(timestampMs, useRoot)
         AppLogger.info("AppUsage", "Phone unplugged — reset app battery usage counters")

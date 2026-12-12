@@ -85,7 +85,7 @@ class VoltScopeTileService : TileService() {
         val rawCurrent = runCatching {
             bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
         }.getOrDefault(0)
-        val absMa = if (abs(rawCurrent) > 20_000) abs(rawCurrent) / 1000.0 else abs(rawCurrent).toDouble()
+        val absMa = if (abs(rawCurrent) >= 25_000) abs(rawCurrent) / 1000.0 else abs(rawCurrent).toDouble()
         val signedMa = if (isCharging) absMa else -absMa
         val tempC = (intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10.0
 

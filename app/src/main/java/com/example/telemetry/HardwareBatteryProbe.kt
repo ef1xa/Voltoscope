@@ -61,6 +61,14 @@ class HardwareBatteryProbe(
     private var prevChargeCounterMah = 0.0
     private var prevDeepSleepMs = 0L
 
+    // Sticky per-source unit detection (true = microamps, false/null = milliamps)
+    @Volatile private var bmUnitIsMicroAmps: Boolean? = null
+    @Volatile private var sysfsUnitIsMicroAmps: Boolean? = null
+    @Volatile private var lastValidRootCurrentMa: Double? = null
+    @Volatile private var lastValidRootCurrentAtMs: Long = 0L
+    @Volatile private var lastValidRootCharging: Boolean = false
+    @Volatile private var lastCalLogCharging: Boolean? = null
+
     // Per-state live discharge accumulators (reset when unplugging or manually resetting session)
     private var liveScreenOnMah = 0.0
     private var liveScreenOnTrackedMs = 0L
@@ -227,8 +235,29 @@ class HardwareBatteryProbe(
         val bmCurrentAvgRaw = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
         val bmChargeCounterUah = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
 
-        var currentMa = normalizeCurrentToMa(bmCurrentNowRaw, isCharging, statusInt == BatteryManager.BATTERY_STATUS_FULL)
-        var averageCurrentMa = normalizeCurrentToMa(bmCurrentAvgRaw, isCharging, statusInt == BatteryManager.BATTERY_STATUS_FULL)
+        val isFull = statusInt == BatteryManager.BATTERY_STATUS_FULL
+        val isNotChargingWhilePlugged = statusInt == BatteryManager.BATTERY_STATUS_NOT_CHARGING
+
+        bmUnitIsMicroAmps = detectMicroAmpUnit(
+            currentLocked = bmUnitIsMicroAmps,
+            rawNow = bmCurrentNowRaw.toLong(),
+            rawAvg = bmCurrentAvgRaw.toLong(),
+            levelPercent = levelPercent,
+            isFull = isFull
+        )
+
+        var currentMa = normalizeCurrentToMa(
+            rawValue = bmCurrentNowRaw.toLong(),
+            isMicroAmps = bmUnitIsMicroAmps == true,
+            isCharging = isCharging && !isNotChargingWhilePlugged,
+            isFull = isFull
+        )
+        var averageCurrentMa = normalizeCurrentToMa(
+            rawValue = bmCurrentAvgRaw.toLong(),
+            isMicroAmps = bmUnitIsMicroAmps == true,
+            isCharging = isCharging && !isNotChargingWhilePlugged,
+            isFull = isFull
+        )
         var chargeCounterMah = if (bmChargeCounterUah > 0) bmChargeCounterUah / 1000.0 else 0.0
 
         var cycleCount: Int? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -238,20 +267,48 @@ class HardwareBatteryProbe(
         var designCapacityMah: Int? = readDesignCapacityFromPowerProfile()
         var fullChargeCapacityMah: Int? = null
         var fromRootSysfs = false
+        var sysfsRawCurrentForLog: Long? = null
 
         if (useRoot) {
             val sysfsMap = readPowerSupplySysfsBatch()
             if (sysfsMap.isNotEmpty()) {
                 fromRootSysfs = true
-                sysfsMap["current_now"]?.toLongOrNull()?.let { raw ->
-                    currentMa = normalizeCurrentToMa(raw.toInt(), isCharging, statusInt == BatteryManager.BATTERY_STATUS_FULL)
+                val rawNowSysfs = sysfsMap["current_now"]?.toLongOrNull()
+                val rawAvgSysfs = sysfsMap["current_avg"]?.toLongOrNull()
+                sysfsRawCurrentForLog = rawNowSysfs
+                if (rawNowSysfs != null || rawAvgSysfs != null) {
+                    sysfsUnitIsMicroAmps = detectMicroAmpUnit(
+                        currentLocked = sysfsUnitIsMicroAmps,
+                        rawNow = rawNowSysfs ?: 0L,
+                        rawAvg = rawAvgSysfs ?: 0L,
+                        levelPercent = levelPercent,
+                        isFull = isFull
+                    )
                 }
-                sysfsMap["current_avg"]?.toLongOrNull()?.let { raw ->
-                    averageCurrentMa = normalizeCurrentToMa(raw.toInt(), isCharging, statusInt == BatteryManager.BATTERY_STATUS_FULL)
+                rawNowSysfs?.let { raw ->
+                    currentMa = normalizeCurrentToMa(
+                        rawValue = raw,
+                        isMicroAmps = sysfsUnitIsMicroAmps == true,
+                        isCharging = isCharging && !isNotChargingWhilePlugged,
+                        isFull = isFull
+                    )
+                    if (abs(currentMa) > 0.5) {
+                        lastValidRootCurrentMa = currentMa
+                        lastValidRootCurrentAtMs = now
+                        lastValidRootCharging = isCharging
+                    }
+                }
+                rawAvgSysfs?.let { raw ->
+                    averageCurrentMa = normalizeCurrentToMa(
+                        rawValue = raw,
+                        isMicroAmps = sysfsUnitIsMicroAmps == true,
+                        isCharging = isCharging && !isNotChargingWhilePlugged,
+                        isFull = isFull
+                    )
                 }
                 sysfsMap["voltage_now"]?.toLongOrNull()?.let { raw ->
                     val mv = if (raw > 100_000L) (raw / 1000L).toInt() else raw.toInt()
-                    if (mv in 2500..6000) voltageMv = mv
+                    if (mv in 2500..11_000) voltageMv = mv
                 }
                 sysfsMap["temp"]?.toLongOrNull()?.let { raw ->
                     val c = if (abs(raw) > 1000L) raw / 1000.0 else raw / 10.0
@@ -272,6 +329,13 @@ class HardwareBatteryProbe(
                     if (c >= 0) cycleCount = c
                 }
             }
+        } else if (abs(currentMa) < 0.5 &&
+            lastValidRootCurrentMa != null &&
+            lastValidRootCharging == isCharging &&
+            (now - lastValidRootCurrentAtMs) <= 8_000L
+        ) {
+            // Keep smooth non-zero reading on 1s BatteryManager ticks if HAL returns 0 while root sysfs works
+            currentMa = lastValidRootCurrentMa!!
         }
 
         if (fullChargeCapacityMah == null && chargeCounterMah > 100.0 && levelPercent >= 10) {
@@ -288,6 +352,25 @@ class HardwareBatteryProbe(
         val amps = currentMa / 1000.0
         val powerWatts = volts * amps
         val isScreenOn = powerManager.isInteractive
+
+        if (lastCalLogCharging != isCharging && abs(currentMa) > 1.0) {
+            lastCalLogCharging = isCharging
+            val unitTag = if ((if (fromRootSysfs) sysfsUnitIsMicroAmps else bmUnitIsMicroAmps) == true) "µA" else "mA"
+            AppLogger.telemetry(
+                "Power",
+                String.format(
+                    java.util.Locale.US,
+                    "Calibrated (%s, %s): %.0f mA · %.2f W @ %.3f V (bmRaw=%d, sysfsRaw=%s)",
+                    if (isCharging) "charging" else "discharging",
+                    unitTag,
+                    currentMa,
+                    powerWatts,
+                    volts,
+                    bmCurrentNowRaw,
+                    sysfsRawCurrentForLog?.toString() ?: "n/a"
+                )
+            )
+        }
 
         val bootUptimeMs = SystemClock.uptimeMillis()
         val bootElapsedMs = SystemClock.elapsedRealtime().coerceAtLeast(1L)
@@ -686,10 +769,39 @@ class HardwareBatteryProbe(
         BatterySampleOutput(snapshot = snapshot, completedSession = completedSession)
     }
 
-    private fun normalizeCurrentToMa(rawValue: Int, isCharging: Boolean, isFull: Boolean): Double {
-        if (rawValue == Int.MIN_VALUE || rawValue == Int.MAX_VALUE || rawValue == 0) return 0.0
+    /**
+     * Detects whether a given current source reports in microamps (µA) or milliamps (mA).
+     * Once any sample from that source exceeds 25,000 (physically impossible as mA on a phone),
+     * the source is locked to µA so low trickle currents (e.g. 12,000 µA = 12 mA) stay scaled properly.
+     * Meanwhile, mA-reporting kernels charging at 1,500–20,000 mA are NEVER wrongly divided by 1000.
+     */
+    private fun detectMicroAmpUnit(
+        currentLocked: Boolean?,
+        rawNow: Long,
+        rawAvg: Long,
+        levelPercent: Int,
+        isFull: Boolean
+    ): Boolean? {
+        if (currentLocked == true) return true
+        val validNow = if (rawNow == Int.MIN_VALUE.toLong() || rawNow == Int.MAX_VALUE.toLong()) 0L else abs(rawNow)
+        val validAvg = if (rawAvg == Int.MIN_VALUE.toLong() || rawAvg == Int.MAX_VALUE.toLong()) 0L else abs(rawAvg)
+        val peak = maxOf(validNow, validAvg)
+        return when {
+            peak >= 25_000L -> true
+            (isFull || levelPercent >= 98) && peak >= 8_000L -> true
+            else -> currentLocked
+        }
+    }
+
+    private fun normalizeCurrentToMa(
+        rawValue: Long,
+        isMicroAmps: Boolean,
+        isCharging: Boolean,
+        isFull: Boolean
+    ): Double {
+        if (rawValue == Int.MIN_VALUE.toLong() || rawValue == Int.MAX_VALUE.toLong() || rawValue == 0L) return 0.0
         val absRaw = abs(rawValue.toDouble())
-        val magnitudeMa = if (absRaw >= 1000.0) absRaw / 1000.0 else absRaw
+        val magnitudeMa = if (isMicroAmps || absRaw >= 25_000.0) absRaw / 1000.0 else absRaw
         return when {
             isFull && magnitudeMa < 50.0 -> 0.0
             isCharging -> magnitudeMa
