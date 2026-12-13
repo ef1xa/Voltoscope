@@ -883,16 +883,18 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val isLive = session.id == ActiveSessionCheckpointStore.ACTIVE_SESSION_ID
             val rangeEnd = if (isLive) {
-                maxOf(session.endTimeMs, System.currentTimeMillis()) + 5_000L
+                maxOf(session.endTimeMs, System.currentTimeMillis()) + 2_000L
             } else {
-                session.endTimeMs + 5_000L
+                session.endTimeMs + 2_000L
             }
-            val loaded = runCatching {
+            val rawLoaded = runCatching {
                 repository.getSamplesInRange(
-                    startMs = (session.startTimeMs - 5_000L).coerceAtLeast(0L),
+                    startMs = session.startTimeMs.coerceAtLeast(0L),
                     endMs = rangeEnd
                 )
             }.getOrDefault(emptyList())
+            val stateMatched = rawLoaded.filter { it.isCharging == session.isCharging }
+            val loaded = if (stateMatched.size >= 2) stateMatched else rawLoaded
             _uiState.update { current ->
                 if (current.inspectedSession?.id == session.id) {
                     current.copy(

@@ -13,6 +13,8 @@ import com.example.data.ActiveSessionCheckpoint
 import com.example.data.ActiveSessionCheckpointStore
 import com.example.data.BatterySessionEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -62,8 +64,10 @@ class HardwareBatteryProbe(
     private var sessionMaxTempC = 0.0
     private var sessionSampleCount = 0
     private var chargeCompletedAtMs: Long? = null
+    private val sampleMutex = Mutex()
+    private var prevIsScreenOn = false
     private var lastSampleTimeMs = 0L
-    private var lastSnapshot: BatterySnapshot? = null
+    @Volatile private var lastSnapshot: BatterySnapshot? = null
     private var prevChargeCounterMah = 0.0
     private var prevDeepSleepMs = 0L
     private var lastCheckpointSavedAtMs = 0L
@@ -73,6 +77,7 @@ class HardwareBatteryProbe(
     // Sticky per-source unit detection (true = microamps, false/null = milliamps)
     @Volatile private var bmUnitIsMicroAmps: Boolean? = null
     @Volatile private var sysfsUnitIsMicroAmps: Boolean? = null
+    @Volatile private var sysfsChargeCounterIsMicroAh: Boolean? = null
     @Volatile private var lastValidRootCurrentMa: Double? = null
     @Volatile private var lastValidRootCurrentAtMs: Long = 0L
     @Volatile private var lastValidRootCharging: Boolean = false
@@ -106,7 +111,7 @@ class HardwareBatteryProbe(
     private var rootOffsetScreenOnMah = 0.0
     private var rootOffsetScreenOffMah = 0.0
 
-    fun archiveAndResetSession(): BatterySessionEntity? {
+    suspend fun archiveAndResetSession(): BatterySessionEntity? = sampleMutex.withLock {
         val prev = lastSnapshot
         val archived = if (sessionInitialized && prev != null) {
             buildSessionEntity(prev, minDurationMs = 5_000L)
@@ -139,7 +144,7 @@ class HardwareBatteryProbe(
         baselineAwakeScreenOffMah = 0.0
         unpluggedTimersInitialized = false
         unpluggedScreenOnMs = 0L
-        return archived
+        archived
     }
 
     /**
@@ -317,6 +322,7 @@ class HardwareBatteryProbe(
         fallbackScreenOnBaselineMs: Long = 0L,
         chargeStopTargetPercent: Int = 100
     ): BatterySampleOutput = withContext(Dispatchers.IO) {
+        sampleMutex.withLock {
         val now = System.currentTimeMillis()
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
 
@@ -455,7 +461,16 @@ class HardwareBatteryProbe(
                     if (c in -20.0..110.0) temperatureC = c
                 }
                 sysfsMap["charge_counter"]?.toLongOrNull()?.let { raw ->
-                    if (raw > 0L) chargeCounterMah = if (raw > 100_000L) raw / 1000.0 else raw.toDouble()
+                    if (raw > 0L) {
+                        if (raw > 25_000L || bmChargeCounterUah > 25_000) {
+                            sysfsChargeCounterIsMicroAh = true
+                        }
+                        chargeCounterMah = if (sysfsChargeCounterIsMicroAh == true || raw > 25_000L) {
+                            raw / 1000.0
+                        } else {
+                            raw.toDouble()
+                        }
+                    }
                 }
                 sysfsMap["charge_full_design"]?.toLongOrNull()?.let { raw ->
                     val mah = if (raw > 100_000L) (raw / 1000L).toInt() else raw.toInt()
@@ -521,6 +536,11 @@ class HardwareBatteryProbe(
         val isUnplugTransition = sessionInitialized && sessionCharging && !isCharging
         val isPlugTransition = sessionInitialized && !sessionCharging && isCharging
 
+        // Only attribute dtMs as Screen On time when screen was actually on across this interval
+        // (prevents adding +60s of fake Screen On Time on every wake from screen-off sleep).
+        val screenWasOnForInterval = isScreenOn && (prevIsScreenOn || rawWallDtMs <= 5_000L)
+        val effectiveScreenOnDtMs = if (screenWasOnForInterval) sampleDtMs else 0L
+
         // Reset monotonic unplugged counters strictly when unplugging from charger
         if (!unpluggedTimersInitialized || isUnplugTransition) {
             unpluggedTimersInitialized = true
@@ -539,8 +559,8 @@ class HardwareBatteryProbe(
                 rootOffsetScreenOnMah = rootScreenOnDischargeMah ?: 0.0
                 rootOffsetScreenOffMah = rootScreenOffDischargeMah ?: 0.0
             }
-        } else if (!isCharging && isScreenOn) {
-            unpluggedScreenOnMs += sampleDtMs
+        } else if (!isCharging && effectiveScreenOnDtMs > 0L) {
+            unpluggedScreenOnMs += effectiveScreenOnDtMs
         }
 
         // If Android automatically reset dumpsys batterystats (values dropped below offset), clear offsets
@@ -649,6 +669,7 @@ class HardwareBatteryProbe(
                     chargeCompletedAtMs = saved.chargeCompletedAtMs ?: if (reachedChargeStop) now else null
                     prevChargeCounterMah = chargeCounterMah
                     prevDeepSleepMs = deepSleepMs
+                    prevIsScreenOn = isScreenOn
                     lastSampleTimeMs = now
                     restoredFromCheckpoint = true
                     val kind = if (isCharging) "Charging" else "Discharging"
@@ -716,6 +737,7 @@ class HardwareBatteryProbe(
             }
             prevChargeCounterMah = chargeCounterMah
             prevDeepSleepMs = deepSleepMs
+            prevIsScreenOn = isScreenOn
             lastSampleTimeMs = now
             maybePersistCheckpoint(now, levelPercent, chargeCounterMah, forceSync = true)
         } else if (!restoredFromCheckpoint) {
@@ -738,7 +760,7 @@ class HardwareBatteryProbe(
             if (!isChargeTimerFrozen) {
                 val integratedStepMah = abs(currentMa) * (sampleDtMs / 3_600_000.0)
                 sessionIntegratedMah += integratedStepMah
-                if (isScreenOn) sessionScreenOnMs += sampleDtMs
+                if (effectiveScreenOnDtMs > 0L) sessionScreenOnMs += effectiveScreenOnDtMs
                 sessionAccumulatedDeepSleepMs += deepSleepDeltaMs
                 if (abs(powerWatts) > sessionPeakWatts) sessionPeakWatts = abs(powerWatts)
                 if (abs(amps) > sessionPeakAmps) sessionPeakAmps = abs(amps)
@@ -757,7 +779,7 @@ class HardwareBatteryProbe(
                 } else null
                 val stepMah = hardwareDropMah ?: integratedStepMah
 
-                if (isScreenOn && deepSleepDeltaMs < rawWallDtMs / 2L) {
+                if (screenWasOnForInterval && deepSleepDeltaMs < rawWallDtMs / 2L) {
                     liveScreenOnMah += stepMah
                     liveScreenOnTrackedMs += sampleDtMs
                 } else {
@@ -778,6 +800,7 @@ class HardwareBatteryProbe(
             }
             prevChargeCounterMah = chargeCounterMah
             prevDeepSleepMs = deepSleepMs
+            prevIsScreenOn = isScreenOn
             lastSampleTimeMs = now
             maybePersistCheckpoint(now, levelPercent, chargeCounterMah, forceSync = false)
         }
@@ -1001,6 +1024,7 @@ class HardwareBatteryProbe(
             completedSession = completedSession,
             activeSession = liveSession
         )
+        }
     }
 
     /**

@@ -64,6 +64,8 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTelemetryColors
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 private enum class SessionChartMetric(val label: String, val unit: String) {
@@ -228,9 +230,9 @@ fun SessionDetailScreen(
                 SectionHeader(
                     title = "Session Telemetry Graph",
                     subtitle = if (isSyntheticFallback) {
-                        "Summary view — point-by-point samples are recorded for new sessions"
+                        "Summary view — point-by-point samples record on new sessions"
                     } else {
-                        "${samples.size} recorded points • tap or drag graph to inspect"
+                        "${samples.size} pts • tap or drag graph to inspect"
                     },
                     icon = Icons.AutoMirrored.Filled.ShowChart,
                     accentColor = metricColor
@@ -458,9 +460,13 @@ private fun InteractiveSessionLineChart(
     val (yMin, yMax) = remember(rawMin, rawMax, metric) {
         when (metric) {
             SessionChartMetric.LEVEL -> {
-                val lo = (rawMin - 5.0).coerceAtLeast(0.0)
-                val hi = (rawMax + 5.0).coerceAtMost(100.0)
-                if (hi - lo < 10.0) 0.0 to 100.0 else lo to hi
+                if (rawMax - rawMin >= 45.0 || (rawMax >= 85.0 && rawMin <= 15.0)) {
+                    0.0 to 100.0
+                } else {
+                    val lo = (floor((rawMin - 5.0) / 10.0) * 10.0).coerceIn(0.0, 90.0)
+                    val hi = (ceil((rawMax + 5.0) / 10.0) * 10.0).coerceIn(lo + 10.0, 100.0)
+                    lo to hi
+                }
             }
             SessionChartMetric.MAH -> {
                 val hi = (rawMax * 1.12).coerceAtLeast(10.0)
@@ -493,10 +499,10 @@ private fun InteractiveSessionLineChart(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Y-axis scale labels
+            // Y-axis scale labels aligned with Canvas top/mid/bottom gridlines (8.dp inset)
             Column(
                 modifier = Modifier
-                    .height(190.dp)
+                    .height(196.dp)
                     .padding(end = 8.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.End
@@ -518,24 +524,24 @@ private fun InteractiveSessionLineChart(
                 )
             }
 
-            // Interactive Canvas
+            // Interactive Canvas with time-accurate touch/drag scrubbing
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(190.dp)
-                    .pointerInput(samples) {
+                    .height(196.dp)
+                    .pointerInput(samples, startTs, endTs) {
                         detectTapGestures { offset ->
                             if (samples.size >= 2 && size.width > 0) {
                                 val frac = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                onSelectIndex((frac * (samples.size - 1)).roundToInt())
+                                onSelectIndex(findNearestSampleIndexByTime(samples, startTs, endTs, frac))
                             }
                         }
                     }
-                    .pointerInput(samples) {
+                    .pointerInput(samples, startTs, endTs) {
                         detectHorizontalDragGestures { change, _ ->
                             if (samples.size >= 2 && size.width > 0) {
                                 val frac = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
-                                onSelectIndex((frac * (samples.size - 1)).roundToInt())
+                                onSelectIndex(findNearestSampleIndexByTime(samples, startTs, endTs, frac))
                             }
                         }
                     }
@@ -543,8 +549,9 @@ private fun InteractiveSessionLineChart(
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
-                    val padTop = 10f
-                    val padBottom = 10f
+                    // Align gridlines with vertical centers of top/bottom Y-axis labelSmall text (~8.dp)
+                    val padTop = 8.dp.toPx()
+                    val padBottom = 8.dp.toPx()
                     val chartH = (h - padTop - padBottom).coerceAtLeast(1f)
                     val span = (yMax - yMin).coerceAtLeast(0.001)
 
@@ -651,16 +658,58 @@ private fun InteractiveSessionLineChart(
     }
 }
 
+private fun findNearestSampleIndexByTime(
+    samples: List<BatterySampleEntity>,
+    startTs: Long,
+    endTs: Long,
+    xFraction: Float
+): Int {
+    if (samples.size <= 1) return 0
+    val span = (endTs - startTs).coerceAtLeast(1L)
+    val targetTs = startTs + (xFraction.coerceIn(0f, 1f) * span.toDouble()).toLong()
+    var lo = 0
+    var hi = samples.lastIndex
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (samples[mid].timestampMs < targetTs) lo = mid + 1 else hi = mid
+    }
+    if (lo > 0) {
+        val dCurr = abs(samples[lo].timestampMs - targetTs)
+        val dPrev = abs(samples[lo - 1].timestampMs - targetTs)
+        if (dPrev < dCurr) return lo - 1
+    }
+    return lo
+}
+
 private fun computeCumulativeMahSeries(
     samples: List<BatterySampleEntity>,
     sessionTotalMah: Double
 ): List<Double> {
     if (samples.isEmpty()) return emptyList()
     val raw = MutableList(samples.size) { 0.0 }
+    val totalLevelDelta = abs(samples.last().levelPercent - samples.first().levelPercent)
+    val estMahPerPercent = if (totalLevelDelta >= 2 && sessionTotalMah > 10.0) {
+        sessionTotalMah / totalLevelDelta.toDouble()
+    } else 45.0
+
     for (i in 1 until samples.size) {
         val dtMs = (samples[i].timestampMs - samples[i - 1].timestampMs).coerceAtLeast(0L)
-        val avgMa = (abs(samples[i - 1].currentMa) + abs(samples[i].currentMa)) / 2.0
-        raw[i] = raw[i - 1] + avgMa * (dtMs / 3_600_000.0)
+        val dtHours = dtMs / 3_600_000.0
+        val stepMah = if (dtMs > 120_000L) {
+            // Long screen-off / deep-sleep gap: never multiply active-use endpoint mA across hours of sleep.
+            // Use actual battery % change across the gap, or a conservative idle current when % stayed flat.
+            val dLevel = abs(samples[i].levelPercent - samples[i - 1].levelPercent)
+            if (dLevel > 0) {
+                dLevel * estMahPerPercent
+            } else {
+                val idleMa = minOf(abs(samples[i - 1].currentMa), abs(samples[i].currentMa), 30.0)
+                idleMa * dtHours
+            }
+        } else {
+            val avgMa = (abs(samples[i - 1].currentMa) + abs(samples[i].currentMa)) / 2.0
+            avgMa * dtHours
+        }
+        raw[i] = raw[i - 1] + stepMah
     }
     val rawTotal = raw.lastOrNull() ?: 0.0
     val targetTotal = sessionTotalMah.coerceAtLeast(0.0)
