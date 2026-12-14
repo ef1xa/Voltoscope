@@ -672,6 +672,12 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
         AppLogger.info("Alert", "Thermal alert threshold set to ${clamped.toInt()}°C")
     }
 
+    fun setHighDrainAlertEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(settings = it.settings.copy(highDrainAlertEnabled = enabled)) }
+        viewModelScope.launch { repository.preferences.setHighDrainAlertEnabled(enabled) }
+        AppLogger.info("Alert", "High drain warning ${if (enabled) "enabled" else "disabled"}")
+    }
+
     fun setHighDrainThresholdMa(drainMa: Double) {
         val clamped = drainMa.coerceIn(300.0, 8000.0)
         _uiState.update { it.copy(settings = it.settings.copy(highDrainThresholdMa = clamped)) }

@@ -123,6 +123,7 @@ data class TelemetrySettings(
     val showSystemApps: Boolean = false,
     val alertsEnabled: Boolean = true,
     val thermalThresholdC: Double = 42.0,
+    val highDrainAlertEnabled: Boolean = true,
     val highDrainThresholdMa: Double = 1200.0,
     val chargeTargetEnabled: Boolean = false,
     val chargeTargetPercent: Int = 80,
@@ -167,6 +168,7 @@ class TelemetryPreferences(private val context: Context) {
         val SHOW_SYSTEM_APPS = booleanPreferencesKey("show_system_apps")
         val ALERTS_ENABLED = booleanPreferencesKey("alerts_enabled")
         val THERMAL_THRESHOLD_C = doublePreferencesKey("thermal_threshold_c")
+        val HIGH_DRAIN_ALERT_ENABLED = booleanPreferencesKey("high_drain_alert_enabled")
         val HIGH_DRAIN_THRESHOLD_MA = doublePreferencesKey("high_drain_threshold_ma")
         val CHARGE_TARGET_ENABLED = booleanPreferencesKey("charge_target_enabled")
         val CHARGE_TARGET_PERCENT = intPreferencesKey("charge_target_percent")
@@ -210,6 +212,7 @@ class TelemetryPreferences(private val context: Context) {
             showSystemApps = prefs[Keys.SHOW_SYSTEM_APPS] ?: false,
             alertsEnabled = prefs[Keys.ALERTS_ENABLED] ?: true,
             thermalThresholdC = prefs[Keys.THERMAL_THRESHOLD_C] ?: 42.0,
+            highDrainAlertEnabled = prefs[Keys.HIGH_DRAIN_ALERT_ENABLED] ?: true,
             highDrainThresholdMa = prefs[Keys.HIGH_DRAIN_THRESHOLD_MA] ?: 1200.0,
             chargeTargetEnabled = prefs[Keys.CHARGE_TARGET_ENABLED] ?: false,
             chargeTargetPercent = prefs[Keys.CHARGE_TARGET_PERCENT] ?: 80,
@@ -316,6 +319,10 @@ class TelemetryPreferences(private val context: Context) {
 
     suspend fun setThermalThresholdC(tempC: Double) {
         context.telemetryDataStore.edit { it[Keys.THERMAL_THRESHOLD_C] = tempC.coerceIn(34.0, 55.0) }
+    }
+
+    suspend fun setHighDrainAlertEnabled(enabled: Boolean) {
+        context.telemetryDataStore.edit { it[Keys.HIGH_DRAIN_ALERT_ENABLED] = enabled }
     }
 
     suspend fun setHighDrainThresholdMa(drainMa: Double) {

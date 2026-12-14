@@ -79,6 +79,7 @@ fun AlertsConfigScreen(
     onClose: () -> Unit,
     onToggleAlertsEnabled: (Boolean) -> Unit,
     onThermalThresholdChange: (Double) -> Unit,
+    onToggleHighDrainAlert: (Boolean) -> Unit,
     onHighDrainThresholdChange: (Double) -> Unit,
     onToggleChargeTarget: (Boolean) -> Unit,
     onChargeTargetPercentChange: (Int) -> Unit,
@@ -108,6 +109,7 @@ fun AlertsConfigScreen(
             onClose = onClose,
             onToggleAlertsEnabled = onToggleAlertsEnabled,
             onThermalThresholdChange = onThermalThresholdChange,
+            onToggleHighDrainAlert = onToggleHighDrainAlert,
             onHighDrainThresholdChange = onHighDrainThresholdChange,
             onToggleChargeTarget = onToggleChargeTarget,
             onChargeTargetPercentChange = onChargeTargetPercentChange,
@@ -133,6 +135,7 @@ fun LazyListScope.batteryAlertsSettingsItems(
     onClose: (() -> Unit)? = null,
     onToggleAlertsEnabled: (Boolean) -> Unit,
     onThermalThresholdChange: (Double) -> Unit,
+    onToggleHighDrainAlert: (Boolean) -> Unit,
     onHighDrainThresholdChange: (Double) -> Unit,
     onToggleChargeTarget: (Boolean) -> Unit,
     onChargeTargetPercentChange: (Int) -> Unit,
@@ -614,88 +617,118 @@ fun LazyListScope.batteryAlertsSettingsItems(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Filled.ElectricBolt, contentDescription = null, tint = sem.cyan, modifier = Modifier.size(20.dp))
+                        Icon(
+                            Icons.Filled.ElectricBolt,
+                            contentDescription = null,
+                            tint = if (settings.highDrainAlertEnabled) sem.cyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
                         Column {
                             Text("High Drain Warning", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = String.format(
-                                    Locale.US,
-                                    "Notify above %d mA (~%.1f W) • now %.0f mA",
-                                    snappedDrainMa,
-                                    thresholdWatts,
-                                    liveDrainMa
-                                ),
+                                text = if (settings.highDrainAlertEnabled) {
+                                    String.format(
+                                        Locale.US,
+                                        "Notify above %d mA (~%.1f W) • now %.0f mA",
+                                        snappedDrainMa,
+                                        thresholdWatts,
+                                        liveDrainMa
+                                    )
+                                } else {
+                                    "Off — high discharge draw notifications muted"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
-                    Text(
-                        text = "$snappedDrainMa mA",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = sem.cyan
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.highDrainAlertEnabled,
+                        onCheckedChange = onToggleHighDrainAlert,
+                        enabled = settings.alertsEnabled,
+                        modifier = Modifier.testTag("high_drain_alert_switch")
                     )
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                Slider(
-                    value = highDrainSliderValue.coerceIn(300f, maxDrainMaLimit.toFloat()),
-                    onValueChange = {
-                        highDrainSliderValue = (((it / 50f).roundToInt() * 50).coerceIn(300, maxDrainMaLimit)).toFloat()
-                    },
-                    onValueChangeFinished = {
-                        val finalMa = (((highDrainSliderValue / 50f).roundToInt() * 50).coerceIn(300, maxDrainMaLimit)).toDouble()
-                        onHighDrainThresholdChange(finalMa)
-                    },
-                    valueRange = 300f..maxDrainMaLimit.toFloat(),
-                    enabled = settings.alertsEnabled,
-                    colors = SliderDefaults.colors(
-                        thumbColor = sem.cyan,
-                        activeTrackColor = sem.cyan
-                    ),
-                    modifier = Modifier.testTag("high_drain_threshold_slider")
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "%s max ~%.0f W (%d mA)",
-                            chipsetSpec.chipsetLabel,
-                            chipsetSpec.maxPowerWatts,
-                            chipsetSpec.maxDrainMa
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    FilterChip(
-                        selected = isAtChipsetMax,
-                        onClick = {
-                            val targetMa = chipsetSpec.maxDrainMa.toFloat()
-                            highDrainSliderValue = targetMa
-                            onHighDrainThresholdChange(targetMa.toDouble())
+                if (settings.highDrainAlertEnabled) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Trigger threshold",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "$snappedDrainMa mA",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = sem.cyan
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Slider(
+                        value = highDrainSliderValue.coerceIn(300f, maxDrainMaLimit.toFloat()),
+                        onValueChange = {
+                            highDrainSliderValue = (((it / 50f).roundToInt() * 50).coerceIn(300, maxDrainMaLimit)).toFloat()
                         },
+                        onValueChangeFinished = {
+                            val finalMa = (((highDrainSliderValue / 50f).roundToInt() * 50).coerceIn(300, maxDrainMaLimit)).toDouble()
+                            onHighDrainThresholdChange(finalMa)
+                        },
+                        valueRange = 300f..maxDrainMaLimit.toFloat(),
                         enabled = settings.alertsEnabled,
-                        label = {
-                            Text(
-                                text = if (isAtChipsetMax) "Chipset Max" else "Set Chipset Max",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = sem.cyan.copy(alpha = 0.20f),
-                            selectedLabelColor = sem.cyan
+                        colors = SliderDefaults.colors(
+                            thumbColor = sem.cyan,
+                            activeTrackColor = sem.cyan
                         ),
-                        modifier = Modifier.testTag("set_chipset_max_drain_button")
+                        modifier = Modifier.testTag("high_drain_threshold_slider")
                     )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "%s max ~%.0f W (%d mA)",
+                                chipsetSpec.chipsetLabel,
+                                chipsetSpec.maxPowerWatts,
+                                chipsetSpec.maxDrainMa
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        FilterChip(
+                            selected = isAtChipsetMax,
+                            onClick = {
+                                val targetMa = chipsetSpec.maxDrainMa.toFloat()
+                                highDrainSliderValue = targetMa
+                                onHighDrainThresholdChange(targetMa.toDouble())
+                            },
+                            enabled = settings.alertsEnabled,
+                            label = {
+                                Text(
+                                    text = if (isAtChipsetMax) "Chipset Max" else "Set Chipset Max",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = sem.cyan.copy(alpha = 0.20f),
+                                selectedLabelColor = sem.cyan
+                            ),
+                            modifier = Modifier.testTag("set_chipset_max_drain_button")
+                        )
+                    }
                 }
             }
         }

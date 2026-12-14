@@ -112,7 +112,7 @@ object AlertMonitor {
 
         // 2. High Discharging Drain Alert
         val dischargeMa = if (!isPluggedNow) abs(snapshot.currentMa) else 0.0
-        if (!isPluggedNow && dischargeMa >= settings.highDrainThresholdMa) {
+        if (settings.highDrainAlertEnabled && !isPluggedNow && dischargeMa >= settings.highDrainThresholdMa) {
             triggerIfCooledDown(
                 context = context,
                 snapshot = snapshot,

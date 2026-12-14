@@ -597,6 +597,7 @@ private fun VoltScopeAppContent(
                                 onToggleNotifEta = viewModel::setNotifShowEta,
                                 onToggleAlertsEnabled = viewModel::setAlertsEnabled,
                                 onThermalThresholdChange = viewModel::setThermalThresholdC,
+                                onToggleHighDrainAlert = viewModel::setHighDrainAlertEnabled,
                                 onHighDrainThresholdChange = viewModel::setHighDrainThresholdMa,
                                 onToggleChargeTarget = viewModel::setChargeTargetEnabled,
                                 onChargeTargetPercentChange = viewModel::setChargeTargetPercent,
