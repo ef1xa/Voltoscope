@@ -354,14 +354,14 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun selectSystemSection(sectionIndex: Int) {
-        _uiState.update { it.copy(systemSectionIndex = sectionIndex.coerceIn(0, 3)) }
+        _uiState.update { it.copy(systemSectionIndex = sectionIndex.coerceIn(0, 4)) }
     }
 
     fun openSystemSection(sectionIndex: Int) {
         _uiState.update {
             it.copy(
                 activeTab = AppDestination.KERNEL,
-                systemSectionIndex = sectionIndex.coerceIn(0, 3)
+                systemSectionIndex = sectionIndex.coerceIn(0, 4)
             )
         }
     }

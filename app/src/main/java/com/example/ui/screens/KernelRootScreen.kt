@@ -56,11 +56,12 @@ import com.example.ui.components.TelemetryCard
 import com.example.ui.theme.LocalTelemetryColors
 
 /**
- * Reorganized Settings tab with 4 clean, zero-duplicate sections:
+ * Reorganized Settings tab with 5 clean, zero-duplicate sections:
  *  0 = General (BG Monitor + Sampling, Root Access, Root Charging Control)
  *  1 = Notifications (Status Bar & Lockscreen Notification + Font Size + Refresh, Battery Alerts)
  *  2 = Appearance (Themes & Mode, Accent & Card Style, Typography & App Font Size)
  *  3 = Logger (Live diagnostic App Logger with On/Off switch, filters, copy, share, clear)
+ *  4 = About (VoltScope description, developer ef1x, build info, copyrights)
  */
 @Composable
 fun KernelRootScreen(
@@ -159,14 +160,14 @@ fun KernelRootScreen(
     ) {
         item(key = "system_segment_bar") {
             SegmentedPillBar(
-                options = listOf("General", "Notifs", "Theme", "Logger"),
-                selectedIndex = uiState.systemSectionIndex.coerceIn(0, 3),
+                options = listOf("General", "Notifs", "Theme", "Logger", "About"),
+                selectedIndex = uiState.systemSectionIndex.coerceIn(0, 4),
                 onSelect = onSelectSystemSection,
                 testTagPrefix = "system_segment"
             )
         }
 
-        when (uiState.systemSectionIndex.coerceIn(0, 3)) {
+        when (uiState.systemSectionIndex.coerceIn(0, 4)) {
             0 -> {
                 // 1. BG Monitor (Service + Sampling + Battery Optimization Whitelist)
                 item(key = "background_protection_card") {
@@ -374,7 +375,7 @@ fun KernelRootScreen(
                 }
             }
 
-            else -> {
+            3 -> {
                 // Live Diagnostic App Logger
                 item(key = "app_logger_card") {
                     AppLoggerCard(
@@ -386,6 +387,11 @@ fun KernelRootScreen(
                         onClearLogs = onClearAppLogs
                     )
                 }
+            }
+
+            else -> {
+                // About VoltScope (App description, developer ef1x, build info, copyrights)
+                settingsAboutItems(uiState = uiState)
             }
         }
     }

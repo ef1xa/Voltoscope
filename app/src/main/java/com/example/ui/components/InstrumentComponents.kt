@@ -495,7 +495,10 @@ fun SegmentedPillBar(
                         )
                         .testTag("${testTagPrefix}_$idx")
                         .clickable { onSelect(idx) }
-                        .padding(vertical = 9.dp, horizontal = 8.dp),
+                        .padding(
+                            vertical = 9.dp,
+                            horizontal = if (options.size >= 5) 4.dp else 8.dp
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
