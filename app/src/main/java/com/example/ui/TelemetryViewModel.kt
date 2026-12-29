@@ -215,8 +215,11 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
             if (root.isGranted) {
                 runCatching { repository.probeChargingSwitch() }
             }
-            refreshKernelNow()
-            refreshAppUsageNow()
+            _uiState.update { it.copy(isRefreshingKernel = true, isRefreshingApps = true) }
+            refreshKernelSilent()
+            _uiState.update { it.copy(isRefreshingKernel = false) }
+            refreshAppUsageSilent()
+            _uiState.update { it.copy(isRefreshingApps = false) }
         }
     }
 
@@ -403,8 +406,11 @@ class TelemetryViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 )
             }
-            refreshKernelNow()
-            refreshAppUsageNow()
+            _uiState.update { it.copy(isRefreshingKernel = true, isRefreshingApps = true) }
+            refreshKernelSilent()
+            _uiState.update { it.copy(isRefreshingKernel = false) }
+            refreshAppUsageSilent()
+            _uiState.update { it.copy(isRefreshingApps = false) }
         }
     }
 

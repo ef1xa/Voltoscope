@@ -139,9 +139,17 @@ class AppUsageCollector(
         } else {
             requestedStart
         }
-        val windowMs = (now - effectiveStart).coerceAtLeast(1_000L)
 
         val rootParsed = applyUnplugBaselineIfApplicable(rootCheckin.statsByPackage, effectiveStart)
+        val usingUnplugBaseline = rootBaselineByPkg.isNotEmpty() &&
+            baselineUnpluggedAtMs > 0L &&
+            abs(baselineUnpluggedAtMs - effectiveStart) <= 60_000L
+        val windowMs = if (!usingUnplugBaseline && rootCheckin.batteryRealtimeMs != null && rootCheckin.batteryRealtimeMs > 0L) {
+            maxOf(now - effectiveStart, rootCheckin.batteryRealtimeMs).coerceAtLeast(1_000L)
+        } else {
+            (now - effectiveStart).coerceAtLeast(1_000L)
+        }
+
         val usageMap = mutableMapOf<String, UsageAccumulator>()
         val hasUsageAccess = hasUsageStatsPermission()
 
@@ -160,16 +168,18 @@ class AppUsageCollector(
         }
 
         // 3. Merge root dumpsys batterystats (since last unplugged)
+        //    When root kernel stats are present, prefer Android's exact kernel FG & FGS durations
+        //    over bucket-interpolated UsageStats to prevent pre-unplug hours bleeding in.
         for ((pkg, rootEntry) in rootParsed) {
             val acc = usageMap.getOrPut(pkg) { UsageAccumulator(pkg) }
-            val rootFgWallMs = maxOf(rootEntry.fgTimeMs, rootEntry.stateTopMs)
-            if (acc.foregroundTimeMs == 0L && rootFgWallMs > 0L) {
-                acc.foregroundTimeMs = rootFgWallMs.coerceAtMost(windowMs)
+            val rootFgWallMs = maxOf(rootEntry.fgTimeMs, rootEntry.stateTopMs).coerceAtMost(windowMs)
+            if (rootFgWallMs > 0L) {
+                acc.foregroundTimeMs = rootFgWallMs
+            } else if (acc.foregroundTimeMs > 0L) {
+                acc.foregroundTimeMs = acc.foregroundTimeMs.coerceAtMost(windowMs)
             }
-            val rootFgsMs = maxOf(rootEntry.fgsTimeMs, rootEntry.stateFgsMs)
-            if (rootFgsMs > acc.foregroundServiceTimeMs) {
-                acc.foregroundServiceTimeMs = rootFgsMs.coerceAtMost(windowMs)
-            }
+            val rootFgsMs = maxOf(rootEntry.fgsTimeMs, rootEntry.stateFgsMs).coerceAtMost(windowMs)
+            acc.foregroundServiceTimeMs = rootFgsMs
             if (acc.launchCount == 0 && rootEntry.fgCount > 0) {
                 acc.launchCount = rootEntry.fgCount
             }
@@ -262,11 +272,11 @@ class AppUsageCollector(
             val hasActiveWakelock = activeLocksForApp.isNotEmpty()
 
             val screenOnTimeMs = acc.foregroundTimeMs.coerceAtMost(windowMs)
-            val fgsTimeMs = maxOf(
-                acc.foregroundServiceTimeMs,
-                rootEntry?.fgsTimeMs ?: 0L,
-                rootEntry?.stateFgsMs ?: 0L
-            ).coerceAtMost(windowMs)
+            val fgsTimeMs = if (rootEntry != null) {
+                maxOf(rootEntry.fgsTimeMs, rootEntry.stateFgsMs).coerceAtMost(windowMs)
+            } else {
+                acc.foregroundServiceTimeMs.coerceAtMost(windowMs)
+            }
 
             val bgNetEstimatedMs = if (bgNetBytes >= 16_384L) {
                 // Conservative active radio-tail window for verified background network traffic
@@ -425,13 +435,44 @@ class AppUsageCollector(
         }
 
         val totalMah = rawItems.sumOf { it.estimatedMah }.coerceAtLeast(0.01)
-        rawItems
+        val sorted = rawItems
             .map { item ->
                 item.copy(
                     estimatedPercent = ((item.estimatedMah / totalMah) * 100.0).toFloat().coerceIn(0f, 100f)
                 )
             }
             .sortedByDescending { it.estimatedMah }
+
+        val kernelSplitCount = sorted.count { it.backgroundDataSource == "BatteryStats (Kernel Split)" }
+        val rootStatsCount = sorted.count { it.hasRootStats }
+        val fgMahSum = sorted.sumOf { it.foregroundEstimatedMah }
+        val bgMahSum = sorted.sumOf { it.backgroundEstimatedMah }
+        val shouldLog = (lastLoggedUseRoot != useRoot) ||
+            (lastLoggedSplitCount != kernelSplitCount) ||
+            (now - lastAppUsageLogMs >= 60_000L)
+        if (shouldLog) {
+            lastLoggedUseRoot = useRoot
+            lastLoggedSplitCount = kernelSplitCount
+            lastAppUsageLogMs = now
+            val winMin = (windowMs / 60_000L).coerceAtLeast(1L)
+            val winLabel = if (winMin >= 60L) "${winMin / 60L}h ${winMin % 60L}m" else "${winMin}m"
+            AppLogger.telemetry(
+                "AppUsage",
+                String.format(
+                    java.util.Locale.US,
+                    "Sampled (root=%s): %d apps (rootStats=%d, kernelSplit=%d) · FG %.1f mAh · BG %.1f mAh · window %s",
+                    useRoot,
+                    sorted.size,
+                    rootStatsCount,
+                    kernelSplitCount,
+                    fgMahSum,
+                    bgMahSum,
+                    winLabel
+                )
+            )
+        }
+
+        sorted
     }
 
     /**
@@ -472,8 +513,8 @@ class AppUsageCollector(
                         val started = fgResumedAt.remove(pkg)
                         if (started != null && ts > started) {
                             acc.foregroundTimeMs += (ts - started)
-                        } else if (fgSeenInWindow.add(pkg) && ts > start) {
-                            // Activity was already open when the device unplugged
+                        } else if (fgSeenInWindow.add(pkg) && ts > start && (ts - start) <= MAX_UNPAIRED_OPEN_INTERVAL_MS) {
+                            // Activity was already open right when the device unplugged
                             acc.foregroundTimeMs += (ts - start).coerceAtMost(windowMs)
                         }
                     }
@@ -485,8 +526,8 @@ class AppUsageCollector(
                         val started = fgsStartedAt.remove(pkg)
                         if (started != null && ts > started) {
                             acc.foregroundServiceTimeMs += (ts - started)
-                        } else if (fgsSeenInWindow.add(pkg) && ts > start) {
-                            // Foreground service was already running when the device unplugged
+                        } else if (fgsSeenInWindow.add(pkg) && ts > start && (ts - start) <= MAX_UNPAIRED_OPEN_INTERVAL_MS) {
+                            // Foreground service was already running right when the device unplugged
                             acc.foregroundServiceTimeMs += (ts - start).coerceAtMost(windowMs)
                         }
                     }
@@ -742,47 +783,29 @@ class AppUsageCollector(
     }
 
     /**
-     * Parses `dumpsys batterystats --checkin` strictly for `l` (since last charge / unplug) records,
-     * AND extracts the compact `UID ...` lines from `dumpsys batterystats`'s `Estimated power use (mAh):`
-     * section in the same root shell invocation so Android's exact kernel `fg`/`bg`/`fgs`/`cached`
-     * energy split is used directly without guessing.
+     * Parses `dumpsys batterystats --charged --checkin` strictly for `l` (since last charge / unplug)
+     * records, AND runs a second fast toybox-compatible `grep -iE` pass on `dumpsys batterystats --charged`
+     * to extract Android's exact `Uid <token>: <total> fg: ... bg: ... fgs: ... cached: ...` kernel
+     * energy split without relying on `awk` (often absent on AOSP toybox) or risking full-history timeouts.
      */
     private suspend fun parseRootBatteryStatsCheckin(): RootCheckinResult {
-        val script = buildString {
-            append("dumpsys batterystats --checkin\n")
-            append("echo '===POWER_USE_START==='\n")
-            append(
-                "dumpsys batterystats | awk '" +
-                    "/Estimated power use \\(mAh\\):/{f=1;next} " +
-                    "f && /UID [0-9a-zA-Z]+:/{seen=1;print;next} " +
-                    "f && seen && (/^[ \\t]*$/ || /^[ \\t]*(All |Per-|Statistics|Daily|Discharge|Charge|Wake)/){exit}'\n"
-            )
-            append("echo '===POWER_USE_END==='\n")
+        var checkinRes = rootShell.execSu("dumpsys batterystats --charged --checkin", timeoutMs = 8000L)
+        if (!checkinRes.isSuccess || checkinRes.stdout.isBlank()) {
+            checkinRes = rootShell.execSu("dumpsys batterystats --checkin", timeoutMs = 8000L)
         }
-        val res = rootShell.execSu(script, timeoutMs = 7500L)
-        if (!res.isSuccess || res.stdout.isBlank()) return RootCheckinResult(emptyMap(), null)
+        if (!checkinRes.isSuccess || checkinRes.stdout.isBlank()) {
+            AppLogger.warn(
+                "AppUsage",
+                "Root batterystats --checkin failed (exit=${checkinRes.exitCode}, err=${checkinRes.stderr.ifBlank { "empty" }})"
+            )
+            return RootCheckinResult(emptyMap(), null)
+        }
 
         val uidToPackage = mutableMapOf<Int, String>()
         val statsByUid = mutableMapOf<Int, RootUidStats>()
         var batteryRealtimeMs: Long? = null
-        var inPowerUseBlock = false
 
-        res.stdout.lineSequence().forEach { rawLine ->
-            val trimmed = rawLine.trim()
-            if (trimmed == "===POWER_USE_START===") {
-                inPowerUseBlock = true
-                return@forEach
-            }
-            if (trimmed == "===POWER_USE_END===") {
-                inPowerUseBlock = false
-                return@forEach
-            }
-
-            if (inPowerUseBlock) {
-                parseEstimatedPowerUseLine(trimmed, statsByUid)
-                return@forEach
-            }
-
+        checkinRes.stdout.lineSequence().forEach { rawLine ->
             val cols = rawLine.split(',')
             if (cols.size < 5) return@forEach
             val uid = cols[1].toIntOrNull() ?: return@forEach
@@ -933,6 +956,30 @@ class AppUsageCollector(
             }
         }
 
+        // Second fast independent call: extract Android's exact `Estimated power use (mAh):` Uid lines
+        // using universal toybox `grep -iE` (matches both `Uid u0a124:` and `UID u0a124:`).
+        val powerCmd = "dumpsys batterystats --charged | grep -iE 'Estimated power use|Uid [0-9a-zA-Z]+:'"
+        val powerRes = rootShell.execSu(powerCmd, timeoutMs = 8000L)
+        if (powerRes.stdout.isNotBlank()) {
+            var seenPowerHeader = false
+            for (rawLine in powerRes.stdout.lineSequence()) {
+                val trimmed = rawLine.trim()
+                if (trimmed.contains("Estimated power use", ignoreCase = true)) {
+                    if (seenPowerHeader) break
+                    seenPowerHeader = true
+                    continue
+                }
+                if (seenPowerHeader) {
+                    parseEstimatedPowerUseLine(trimmed, statsByUid)
+                }
+            }
+        } else if (powerRes.exitCode != 0 && powerRes.exitCode != 1) {
+            AppLogger.warn(
+                "AppUsage",
+                "Power split probe skipped (exit=${powerRes.exitCode}, err=${powerRes.stderr.ifBlank { "none" }})"
+            )
+        }
+
         val byPackage = mutableMapOf<String, RootUidStats>()
         for ((uid, entry) in statsByUid) {
             val pkg = uidToPackage[uid]
@@ -952,7 +999,8 @@ class AppUsageCollector(
 
     /**
      * Parses a single line from `dumpsys batterystats`'s `Estimated power use (mAh):` block, e.g.:
-     * `UID u0a124: 4.16 fg: 0.00225 bg: 0.161 fgs: 0.00903 cached: 2.65 ( screen=1.14 cpu=1.30 ... )`
+     * `Uid u0a124: 4.16 fg: 0.00225 bg: 0.161 fgs: 0.00903 cached: 2.65 ( screen=1.14 cpu=1.30 ... )`
+     * Also supports parenthesized `:fg=`/`:bg=`/`:fgs=`/`:cached=` sub-component fallbacks.
      */
     private fun parseEstimatedPowerUseLine(
         line: String,
@@ -964,7 +1012,7 @@ class AppUsageCollector(
         val uid = parseBatteryStatsUid(uidToken) ?: return
         if (uid <= 0) return
 
-        // Inspect only the header portion before the parenthesized component breakdown `(...)`
+        // 1. Primary: inspect the header summary before `(` (`fg: ... bg: ... fgs: ... cached: ...`)
         val headerSection = line.substringBefore('(')
         var fgMah = 0.0
         var bgMah = 0.0
@@ -973,7 +1021,7 @@ class AppUsageCollector(
         var hasStateSplit = false
 
         POWER_USE_STATE_REGEX.findAll(headerSection).forEach { m ->
-            val stateKey = m.groupValues[1]
+            val stateKey = m.groupValues[1].lowercase(java.util.Locale.US)
             val value = m.groupValues[2].toDoubleOrNull()?.coerceAtLeast(0.0) ?: return@forEach
             hasStateSplit = true
             when (stateKey) {
@@ -981,6 +1029,22 @@ class AppUsageCollector(
                 "bg" -> bgMah += value
                 "fgs" -> fgsMah += value
                 "cached" -> cachedMah += value
+            }
+        }
+
+        // 2. Fallback: if ROM omitted header state totals, aggregate `:fg=`/`:bg=`/`:fgs=`/`:cached=` inside `(...)`
+        if (!hasStateSplit && line.contains('(')) {
+            val detailSection = line.substringAfter('(')
+            POWER_USE_COMPONENT_STATE_REGEX.findAll(detailSection).forEach { m ->
+                val stateKey = m.groupValues[1].lowercase(java.util.Locale.US)
+                val value = m.groupValues[2].toDoubleOrNull()?.coerceAtLeast(0.0) ?: return@forEach
+                hasStateSplit = true
+                when (stateKey) {
+                    "fg" -> fgMah += value
+                    "bg" -> bgMah += value
+                    "fgs" -> fgsMah += value
+                    "cached" -> cachedMah += value
+                }
             }
         }
 
@@ -1001,7 +1065,7 @@ class AppUsageCollector(
      */
     private fun parseBatteryStatsUid(token: String): Int? {
         token.toIntOrNull()?.let { return it }
-        val m = FORMATTED_UID_REGEX.matchEntire(token) ?: return null
+        val m = FORMATTED_UID_REGEX.matchEntire(token.lowercase(java.util.Locale.US)) ?: return null
         val userId = m.groupValues[1].toIntOrNull() ?: return null
         val kind = m.groupValues[2]
         val offset = m.groupValues[3].toIntOrNull() ?: return null
@@ -1071,10 +1135,27 @@ class AppUsageCollector(
     )
 
     private companion object {
-        val POWER_USE_UID_HEADER_REGEX =
-            Regex("""UID\s+([0-9a-zA-Z]+):\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)""")
-        val POWER_USE_STATE_REGEX =
-            Regex("""\b(fg|bg|fgs|cached):\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)""")
+        const val MAX_UNPAIRED_OPEN_INTERVAL_MS = 15L * 60_000L
+
+        @Volatile
+        private var lastAppUsageLogMs: Long = 0L
+        @Volatile
+        private var lastLoggedUseRoot: Boolean? = null
+        @Volatile
+        private var lastLoggedSplitCount: Int = -1
+
+        val POWER_USE_UID_HEADER_REGEX = Regex(
+            """^\s*Uid\s+([0-9a-zA-Z]+):\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)""",
+            RegexOption.IGNORE_CASE
+        )
+        val POWER_USE_STATE_REGEX = Regex(
+            """\b(fg|bg|fgs|cached):\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)""",
+            RegexOption.IGNORE_CASE
+        )
+        val POWER_USE_COMPONENT_STATE_REGEX = Regex(
+            """:(fg|bg|fgs|cached)=([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)""",
+            RegexOption.IGNORE_CASE
+        )
         val FORMATTED_UID_REGEX = Regex("""u(\d+)(ai|as|a|s|i)(\d+)""")
     }
 }
