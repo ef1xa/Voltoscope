@@ -132,7 +132,8 @@ fun AppConsumptionScreen(
                 when (uiState.appFilterMode) {
                     AppFilterMode.ALL -> true
                     AppFilterMode.FOREGROUND -> it.screenOnTimeMs > 0L
-                    AppFilterMode.BACKGROUND -> it.backgroundTimeMs > 0L ||
+                    AppFilterMode.BACKGROUND -> it.backgroundEstimatedMah >= 0.05 ||
+                        it.backgroundTimeMs > 0L ||
                         it.foregroundServiceTimeMs > 0L ||
                         it.bgCpuMs > 0L ||
                         it.jobTimeMs > 0L ||
@@ -146,8 +147,8 @@ fun AppConsumptionScreen(
                     AppSortMode.POWER -> seq.sortedByDescending { it.estimatedMah }
                     AppSortMode.FOREGROUND -> seq.sortedByDescending { it.screenOnTimeMs }
                     AppSortMode.BACKGROUND -> seq.sortedWith(
-                        compareByDescending<AppUsageTelemetry> { it.backgroundTimeMs + it.bgCpuMs }
-                            .thenByDescending { it.backgroundEstimatedMah }
+                        compareByDescending<AppUsageTelemetry> { it.backgroundEstimatedMah }
+                            .thenByDescending { it.backgroundTimeMs + it.bgCpuMs }
                     )
                     AppSortMode.WAKELOCKS -> seq.sortedWith(
                         compareByDescending<AppUsageTelemetry> { it.hasActiveWakelock }
@@ -338,9 +339,14 @@ fun AppConsumptionScreen(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                val combined = (totalFgMs + totalBgMs).coerceAtLeast(1L).toFloat()
-                val fgFrac = (totalFgMs / combined).coerceIn(0f, 1f)
-                val bgFrac = (totalBgMs / combined).coerceIn(0f, 1f)
+                val combinedEnergyMah = totalFgMah + totalBgMah
+                val (fgFrac, bgFrac) = if (combinedEnergyMah > 0.05) {
+                    (totalFgMah / combinedEnergyMah).toFloat().coerceIn(0f, 1f) to
+                        (totalBgMah / combinedEnergyMah).toFloat().coerceIn(0f, 1f)
+                } else {
+                    val combined = (totalFgMs + totalBgMs).coerceAtLeast(1L).toFloat()
+                    (totalFgMs / combined).coerceIn(0f, 1f) to (totalBgMs / combined).coerceIn(0f, 1f)
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -353,7 +359,7 @@ fun AppConsumptionScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = FormatUtils.formatDuration(totalFgMs),
+                            text = "${FormatUtils.formatDuration(totalFgMs)} (${(fgFrac * 100f).toInt()}%)",
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.SemiBold
@@ -368,7 +374,7 @@ fun AppConsumptionScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = FormatUtils.formatDuration(totalBgMs),
+                            text = "${FormatUtils.formatDuration(totalBgMs)} (${(bgFrac * 100f).toInt()}%)",
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontFamily = JetBrainsMonoFamily,
                                 fontWeight = FontWeight.SemiBold
@@ -646,9 +652,15 @@ private fun AppTelemetryRowCard(
     onClick: () -> Unit
 ) {
     val sem = LocalTelemetryColors.current
-    val totalMs = app.totalUsageTimeMs.coerceAtLeast(1L).toFloat()
-    val scrOnFrac = (app.screenOnTimeMs / totalMs).coerceIn(0f, 1f)
-    val bgFrac = (app.backgroundTimeMs / totalMs).coerceIn(0f, 1f)
+    val appTotalEnergyMah = app.foregroundEstimatedMah + app.backgroundEstimatedMah
+    val (scrOnFrac, bgFrac) = if (appTotalEnergyMah > 0.05) {
+        (app.foregroundEstimatedMah / appTotalEnergyMah).toFloat().coerceIn(0f, 1f) to
+            (app.backgroundEstimatedMah / appTotalEnergyMah).toFloat().coerceIn(0f, 1f)
+    } else {
+        val totalMs = app.totalUsageTimeMs.coerceAtLeast(1L).toFloat()
+        (app.screenOnTimeMs / totalMs).coerceIn(0f, 1f) to
+            (app.backgroundTimeMs / totalMs).coerceIn(0f, 1f)
+    }
 
     Surface(
         shape = MaterialTheme.shapes.medium,

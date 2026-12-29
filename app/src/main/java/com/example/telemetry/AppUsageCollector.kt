@@ -21,13 +21,14 @@ import kotlin.math.abs
 /**
  * Collects accurate per-app foreground & background battery usage strictly since the last unplug,
  * completely without requiring a persistent background logger service:
- *  - Root `dumpsys batterystats --checkin` (`l` = since last unplugged):
+ *  - Root `dumpsys batterystats --checkin` (`l` = since last unplugged) + `Estimated power use (mAh)`:
  *      • `0,l,bt` exact unplugged realtime window (works even if VoltScope was closed at unplug)
+ *      • Exact per-UID `fg:` / `bg:` / `fgs:` / `cached:` mAh split from Android's BatteryUsageStats
  *      • `st` UID process state times (TOP, FGS, BACKGROUND — matching Android Settings)
  *      • `cpu` foreground vs background CPU split (`user + sys - fgCpu`)
  *      • `jb` JobScheduler background jobs & `sy` SyncAdapter syncs
  *      • `apk` background service runtimes & wakeup counts
- *      • `fgs`, `fg`, `wl` (partial wakelocks), `nt` (network), `pwi` (PowerProfile mAh)
+ *      • `fgs`, `fg`, `wl` (partial & background-partial wakelocks), `nt` (network), `pwi` (PowerProfile mAh)
  *  - Standard (non-root) logger-free system APIs:
  *      • `UsageEvents` strictly within `[effectiveStart, now]` with pre-window open-interval handling
  *      • `UsageStatsManager.queryUsageStats(INTERVAL_BEST)` API 29+ FGS & visible-time supplement
@@ -253,6 +254,7 @@ class AppUsageCollector(
                 rootEntry?.wakelockTimeMs ?: 0L,
                 activeLocksForApp.sumOf { it.heldDurationMs }
             )
+            val bgWakelockTimeMs = rootEntry?.bgWakelockTimeMs ?: 0L
             val wakelockCount = maxOf(
                 rootEntry?.wakelockCount ?: 0,
                 activeLocksForApp.size
@@ -266,23 +268,26 @@ class AppUsageCollector(
                 rootEntry?.stateFgsMs ?: 0L
             ).coerceAtMost(windowMs)
 
-            // Accurate logger-free background duration calculation:
-            // - Root: Android's kernel-tracked UID process state (PROCESS_STATE_BACKGROUND + FGS),
-            //   or active background work floor (wakelocks + JobScheduler + SyncAdapter + bg CPU + bg services).
-            // - Non-root: FGS (UsageEvents + API 29+ UsageStats) + non-top visible (PiP/overlay) +
-            //   background network transfer active window (NetworkStatsManager STATE_DEFAULT).
+            val bgNetEstimatedMs = if (bgNetBytes >= 16_384L) {
+                // Conservative active radio-tail window for verified background network traffic
+                ((bgNetBytes / 65_536.0) * 1_000.0).toLong().coerceIn(2_000L, 10L * 60_000L)
+            } else 0L
+
+            // Accurate active background duration calculation:
+            // Avoid counting passive RAM residency (`stateBgMs` while frozen/sleeping) or summing
+            // overlapping service lifetimes as active background time.
             val backgroundTimeMs = if (rootEntry != null) {
-                val stateBgMs = (rootEntry.stateBgMs + maxOf(rootEntry.stateFgsMs, rootEntry.fgsTimeMs))
-                    .coerceAtMost(windowMs)
-                val workBgMs = (wakelockTimeMs + jobTimeMs + syncTimeMs + bgCpuMs)
-                    .coerceAtMost(windowMs)
-                val serviceBgMs = rootEntry.bgServiceTimeMs.coerceAtMost(windowMs)
-                maxOf(fgsTimeMs, stateBgMs, workBgMs, serviceBgMs).coerceAtMost(windowMs)
-            } else {
-                val bgNetEstimatedMs = if (bgNetBytes >= 16_384L) {
-                    // Conservative active radio-tail window for verified background network traffic
-                    ((bgNetBytes / 65_536.0) * 1_000.0).toLong().coerceIn(2_000L, 10L * 60_000L)
+                val activeWorkBgMs = maxOf(
+                    wakelockTimeMs,
+                    bgCpuMs,
+                    jobTimeMs + syncTimeMs
+                ).coerceAtMost(windowMs)
+                val inferredStateBgMs = if (bgCpuMs >= 500L && rootEntry.stateBgMs > 0L) {
+                    (bgCpuMs * 3L).coerceAtMost(rootEntry.stateBgMs)
                 } else 0L
+                maxOf(fgsTimeMs, activeWorkBgMs, inferredStateBgMs, bgNetEstimatedMs)
+                    .coerceAtMost(windowMs)
+            } else {
                 maxOf(
                     fgsTimeMs,
                     wakelockTimeMs + acc.nonTopVisibleTimeMs,
@@ -290,45 +295,66 @@ class AppUsageCollector(
                 ).coerceAtMost(windowMs)
             }
 
-            val screenOffTimeMs = maxOf(wakelockTimeMs, backgroundTimeMs).coerceAtMost(windowMs)
+            val screenOffTimeMs = when {
+                bgWakelockTimeMs > 0L -> maxOf(bgWakelockTimeMs, jobTimeMs + syncTimeMs, bgCpuMs)
+                    .coerceAtMost(windowMs)
+                screenOnTimeMs == 0L -> backgroundTimeMs
+                else -> maxOf(wakelockTimeMs, jobTimeMs + syncTimeMs, bgCpuMs)
+                    .coerceAtMost(windowMs)
+            }
             val totalUsageTimeMs = screenOnTimeMs + backgroundTimeMs
 
-            val estimatedMah = if (rootEntry != null && rootEntry.powerMah > 0.0) {
-                rootEntry.powerMah
-            } else {
-                val baseDrainMa = abs(avgDeviceCurrentMa).coerceIn(140.0, 950.0)
-                val fgHours = screenOnTimeMs / 3_600_000.0
-                val fgsHours = fgsTimeMs / 3_600_000.0
-                val otherBgHours = (backgroundTimeMs - fgsTimeMs).coerceAtLeast(0L) / 3_600_000.0
-                val wlHours = wakelockTimeMs / 3_600_000.0
-                val bgCpuHours = bgCpuMs / 3_600_000.0
-                val jobSyncHours = (jobTimeMs + syncTimeMs) / 3_600_000.0
-                val netMb = (rxBytes + txBytes) / (1024.0 * 1024.0)
-                val bgNetMb = bgNetBytes / (1024.0 * 1024.0)
-                (fgHours * baseDrainMa * 0.72) +
-                    (fgsHours * 52.0) +
-                    (otherBgHours * 26.0) +
-                    (wlHours * 65.0) +
-                    (bgCpuHours * 220.0) +
-                    (jobSyncHours * 40.0) +
-                    (netMb * 0.045) +
-                    (bgNetMb * 0.025)
+            val estimatedMah = when {
+                rootEntry != null && rootEntry.powerSplitAvailable && rootEntry.powerSplitTotalMah > 0.0 -> {
+                    rootEntry.powerSplitTotalMah
+                }
+                rootEntry != null && rootEntry.powerMah > 0.0 -> {
+                    rootEntry.powerMah
+                }
+                rootEntry != null && rootEntry.powerSplitTotalMah > 0.0 -> {
+                    rootEntry.powerSplitTotalMah
+                }
+                else -> {
+                    val baseDrainMa = abs(avgDeviceCurrentMa).coerceIn(140.0, 950.0)
+                    val fgHours = screenOnTimeMs / 3_600_000.0
+                    val fgsHours = fgsTimeMs / 3_600_000.0
+                    val otherBgHours = (backgroundTimeMs - fgsTimeMs).coerceAtLeast(0L) / 3_600_000.0
+                    val wlHours = wakelockTimeMs / 3_600_000.0
+                    val bgCpuHours = bgCpuMs / 3_600_000.0
+                    val jobSyncHours = (jobTimeMs + syncTimeMs) / 3_600_000.0
+                    val netMb = (rxBytes + txBytes) / (1024.0 * 1024.0)
+                    val bgNetMb = bgNetBytes / (1024.0 * 1024.0)
+                    (fgHours * baseDrainMa * 0.72) +
+                        (fgsHours * 12.0) +
+                        (otherBgHours * 6.0) +
+                        (wlHours * 60.0) +
+                        (bgCpuHours * 210.0) +
+                        (jobSyncHours * 35.0) +
+                        (netMb * 0.045) +
+                        (bgNetMb * 0.025)
+                }
             }
 
-            // Attribute background portion of mAh based on relative foreground vs background workload
+            // Attribute background portion of mAh:
+            // Prefer Android BatteryUsageStats' exact kernel fg/bg/fgs/cached energy split when available;
+            // otherwise use a conservative workload-weighted fallback that avoids over-penalizing idle FGS.
             val backgroundEstimatedMah = when {
                 estimatedMah <= 0.0 -> 0.0
-                screenOnTimeMs == 0L && (backgroundTimeMs > 0L || bgCpuMs > 0L || bgNetBytes > 0L) -> estimatedMah
+                rootEntry != null && rootEntry.powerSplitAvailable -> {
+                    (rootEntry.powerBgMah + rootEntry.powerFgsMah + rootEntry.powerCachedMah)
+                        .coerceIn(0.0, estimatedMah)
+                }
+                screenOnTimeMs == 0L && (backgroundTimeMs > 0L || bgCpuMs > 0L || bgNetBytes > 0L || wakelockTimeMs > 0L) -> estimatedMah
                 backgroundTimeMs == 0L && bgCpuMs == 0L && wakelockTimeMs == 0L && bgNetBytes == 0L -> 0.0
                 else -> {
                     val fgWeight = (screenOnTimeMs / 3_600_000.0) * 1.0 +
-                        (cpuFgMs / 3_600_000.0) * 1.8
+                        (cpuFgMs / 3_600_000.0) * 2.0
                     val otherBgMs = (backgroundTimeMs - fgsTimeMs).coerceAtLeast(0L)
-                    val bgWeight = (fgsTimeMs / 3_600_000.0) * 0.25 +
-                        (otherBgMs / 3_600_000.0) * 0.12 +
-                        (wakelockTimeMs / 3_600_000.0) * 0.65 +
-                        (bgCpuMs / 3_600_000.0) * 1.8 +
-                        ((jobTimeMs + syncTimeMs) / 3_600_000.0) * 0.35 +
+                    val bgWeight = (fgsTimeMs / 3_600_000.0) * 0.08 +
+                        (otherBgMs / 3_600_000.0) * 0.04 +
+                        (wakelockTimeMs / 3_600_000.0) * 0.80 +
+                        (bgCpuMs / 3_600_000.0) * 2.0 +
+                        ((jobTimeMs + syncTimeMs) / 3_600_000.0) * 0.30 +
                         (bgNetBytes / (1024.0 * 1024.0)) * 0.002
                     val totalWeight = fgWeight + bgWeight
                     if (totalWeight > 0.0) {
@@ -354,6 +380,7 @@ class AppUsageCollector(
                 .toFloat().coerceIn(0f, 100f)
 
             val dataSource = when {
+                rootEntry != null && rootEntry.powerSplitAvailable -> "BatteryStats (Kernel Split)"
                 rootEntry != null -> "BatteryStats"
                 netStats != null -> "Usage & NetStats"
                 else -> "UsageStats"
@@ -599,8 +626,12 @@ class AppUsageCollector(
         if (rootBaselineByPkg.isEmpty() || baselineUnpluggedAtMs <= 0L) return current
         if (abs(baselineUnpluggedAtMs - sinceMs) > 60_000L) return current
 
-        val baseTotalMah = rootBaselineByPkg.values.sumOf { it.powerMah }
-        val curTotalMah = current.values.sumOf { it.powerMah }
+        val baseTotalMah = rootBaselineByPkg.values.sumOf {
+            if (it.powerSplitTotalMah > 0.0) it.powerSplitTotalMah else it.powerMah
+        }
+        val curTotalMah = current.values.sumOf {
+            if (it.powerSplitTotalMah > 0.0) it.powerSplitTotalMah else it.powerMah
+        }
         if (baseTotalMah > 5.0 && curTotalMah < baseTotalMah * 0.65) {
             rootBaselineByPkg.clear()
             return current
@@ -613,6 +644,12 @@ class AppUsageCollector(
                 adjusted[pkg] = cur
             } else {
                 val dMah = (cur.powerMah - base.powerMah).coerceAtLeast(0.0)
+                val dSplitTotal = (cur.powerSplitTotalMah - base.powerSplitTotalMah).coerceAtLeast(0.0)
+                val dFgMah = (cur.powerFgMah - base.powerFgMah).coerceAtLeast(0.0)
+                val dBgMah = (cur.powerBgMah - base.powerBgMah).coerceAtLeast(0.0)
+                val dFgsMah = (cur.powerFgsMah - base.powerFgsMah).coerceAtLeast(0.0)
+                val dCachedMah = (cur.powerCachedMah - base.powerCachedMah).coerceAtLeast(0.0)
+                val splitValid = cur.powerSplitAvailable && base.powerSplitAvailable
                 val dCpuUser = (cur.cpuUserMs - base.cpuUserMs).coerceAtLeast(0L)
                 val dCpuSys = (cur.cpuSystemMs - base.cpuSystemMs).coerceAtLeast(0L)
                 val dCpuFg = (cur.cpuFgMs - base.cpuFgMs).coerceAtLeast(0L)
@@ -629,12 +666,13 @@ class AppUsageCollector(
                 val dSyncCnt = (cur.syncCount - base.syncCount).coerceAtLeast(0)
                 val dBgSvcMs = (cur.bgServiceTimeMs - base.bgServiceTimeMs).coerceAtLeast(0L)
                 val dWl = (cur.wakelockTimeMs - base.wakelockTimeMs).coerceAtLeast(0L)
+                val dBgWl = (cur.bgWakelockTimeMs - base.bgWakelockTimeMs).coerceAtLeast(0L)
                 val dWlCnt = (cur.wakelockCount - base.wakelockCount).coerceAtLeast(0)
                 val dRx = (cur.rxBytes - base.rxBytes).coerceAtLeast(0L)
                 val dTx = (cur.txBytes - base.txBytes).coerceAtLeast(0L)
 
-                if (dMah > 0.01 || dCpuUser > 0L || dCpuSys > 0L || dFg > 0L || dFgs > 0L ||
-                    dStateBg > 0L || dJobMs > 0L || dSyncMs > 0L || dBgSvcMs > 0L || dWl > 0L
+                if (dMah > 0.01 || dSplitTotal > 0.01 || dCpuUser > 0L || dCpuSys > 0L || dFg > 0L ||
+                    dFgs > 0L || dStateBg > 0L || dJobMs > 0L || dSyncMs > 0L || dBgSvcMs > 0L || dWl > 0L
                 ) {
                     val baseWlByName = base.wakelockDetails.associateBy { it.name }
                     val dWlDetails = cur.wakelockDetails.mapNotNull { detail ->
@@ -647,6 +685,12 @@ class AppUsageCollector(
                     adjusted[pkg] = RootUidStats(
                         uid = cur.uid,
                         powerMah = dMah,
+                        powerSplitAvailable = splitValid,
+                        powerSplitTotalMah = dSplitTotal,
+                        powerFgMah = dFgMah,
+                        powerBgMah = dBgMah,
+                        powerFgsMah = dFgsMah,
+                        powerCachedMah = dCachedMah,
                         cpuUserMs = dCpuUser,
                         cpuSystemMs = dCpuSys,
                         cpuFgMs = dCpuFg,
@@ -663,6 +707,7 @@ class AppUsageCollector(
                         syncCount = dSyncCnt,
                         bgServiceTimeMs = dBgSvcMs,
                         wakelockTimeMs = dWl,
+                        bgWakelockTimeMs = dBgWl,
                         wakelockCount = dWlCnt,
                         wakelockDetails = dWlDetails,
                         rxBytes = dRx,
@@ -698,20 +743,47 @@ class AppUsageCollector(
 
     /**
      * Parses `dumpsys batterystats --checkin` strictly for `l` (since last charge / unplug) records,
-     * including UID process states (`st`), foreground/background CPU (`cpu`), JobScheduler (`jb`),
-     * SyncAdapter (`sy`), background services (`apk`), wakelocks (`wl`), network (`nt`), and power (`pwi`),
-     * plus the global unplugged realtime (`0,l,bt`).
+     * AND extracts the compact `UID ...` lines from `dumpsys batterystats`'s `Estimated power use (mAh):`
+     * section in the same root shell invocation so Android's exact kernel `fg`/`bg`/`fgs`/`cached`
+     * energy split is used directly without guessing.
      */
     private suspend fun parseRootBatteryStatsCheckin(): RootCheckinResult {
-        val res = rootShell.execSu("dumpsys batterystats --checkin", timeoutMs = 5500L)
+        val script = buildString {
+            append("dumpsys batterystats --checkin\n")
+            append("echo '===POWER_USE_START==='\n")
+            append(
+                "dumpsys batterystats | awk '" +
+                    "/Estimated power use \\(mAh\\):/{f=1;next} " +
+                    "f && /UID [0-9a-zA-Z]+:/{seen=1;print;next} " +
+                    "f && seen && (/^[ \\t]*$/ || /^[ \\t]*(All |Per-|Statistics|Daily|Discharge|Charge|Wake)/){exit}'\n"
+            )
+            append("echo '===POWER_USE_END==='\n")
+        }
+        val res = rootShell.execSu(script, timeoutMs = 7500L)
         if (!res.isSuccess || res.stdout.isBlank()) return RootCheckinResult(emptyMap(), null)
 
         val uidToPackage = mutableMapOf<Int, String>()
         val statsByUid = mutableMapOf<Int, RootUidStats>()
         var batteryRealtimeMs: Long? = null
+        var inPowerUseBlock = false
 
-        res.stdout.lineSequence().forEach { line ->
-            val cols = line.split(',')
+        res.stdout.lineSequence().forEach { rawLine ->
+            val trimmed = rawLine.trim()
+            if (trimmed == "===POWER_USE_START===") {
+                inPowerUseBlock = true
+                return@forEach
+            }
+            if (trimmed == "===POWER_USE_END===") {
+                inPowerUseBlock = false
+                return@forEach
+            }
+
+            if (inPowerUseBlock) {
+                parseEstimatedPowerUseLine(trimmed, statsByUid)
+                return@forEach
+            }
+
+            val cols = rawLine.split(',')
             if (cols.size < 5) return@forEach
             val uid = cols[1].toIntOrNull() ?: return@forEach
             val category = cols[2]
@@ -817,23 +889,35 @@ class AppUsageCollector(
                 }
                 "apk" -> {
                     // 9,<uid>,l,apk,<wakeups>,<pkgName>,<serviceName>,<startTimeMs>,<starts>,<launches>
+                    // Track max single-service span instead of summing concurrent service lifetimes
                     val svcStartMs = (cols.getOrNull(7)?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
                     if (svcStartMs > 0L) {
                         val entry = statsByUid.getOrPut(uid) { RootUidStats(uid) }
-                        entry.bgServiceTimeMs += svcStartMs
+                        entry.bgServiceTimeMs = maxOf(entry.bgServiceTimeMs, svcStartMs)
                     }
                 }
                 "wl" -> {
-                    val wlName = cols.getOrNull(4)?.trim()?.removeSurrounding("\"").orEmpty().ifBlank { "partial_wakelock" }
-                    val pIdx = cols.indexOf("p").takeIf { it >= 0 } ?: cols.indexOf("bp")
-                    if (pIdx >= 0) {
-                        val wlMs = (cols.getOrNull(pIdx + 1)?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
-                        val wlCnt = (cols.getOrNull(pIdx + 2)?.toIntOrNull() ?: 0).coerceAtLeast(0)
-                        if (wlMs > 0L || wlCnt > 0) {
-                            val entry = statsByUid.getOrPut(uid) { RootUidStats(uid) }
-                            entry.wakelockTimeMs += wlMs
-                            entry.wakelockCount += wlCnt
-                            entry.wakelockDetails += AppWakelockDetail(wlName, wlMs, wlCnt)
+                    // AOSP checkin format:
+                    // 9,<uid>,l,wl,"<name>",<fullMs>,f,<fullCnt>,...,<partMs>,p,<partCnt>,...,<bgPartMs>,bp,<bgPartCnt>,...
+                    val wlName = cols.getOrNull(4)?.trim()?.removeSurrounding("\"").orEmpty()
+                        .ifBlank { "partial_wakelock" }
+                    val pIdx = findCheckinTokenIndex(cols, "p")
+                    val bpIdx = findCheckinTokenIndex(cols, "bp")
+
+                    val pMs = if (pIdx >= 6) (cols.getOrNull(pIdx - 1)?.toLongOrNull() ?: 0L).coerceAtLeast(0L) else 0L
+                    val pCnt = if (pIdx >= 6) (cols.getOrNull(pIdx + 1)?.toIntOrNull() ?: 0).coerceAtLeast(0) else 0
+                    val bpMs = if (bpIdx >= 6) (cols.getOrNull(bpIdx - 1)?.toLongOrNull() ?: 0L).coerceAtLeast(0L) else 0L
+                    val bpCnt = if (bpIdx >= 6) (cols.getOrNull(bpIdx + 1)?.toIntOrNull() ?: 0).coerceAtLeast(0) else 0
+
+                    val effectiveMs = if (pIdx >= 6) pMs else bpMs
+                    val effectiveCnt = if (pIdx >= 6) pCnt else bpCnt
+                    if (effectiveMs > 0L || effectiveCnt > 0 || bpMs > 0L) {
+                        val entry = statsByUid.getOrPut(uid) { RootUidStats(uid) }
+                        entry.wakelockTimeMs += effectiveMs
+                        entry.bgWakelockTimeMs += bpMs
+                        entry.wakelockCount += effectiveCnt
+                        if (effectiveMs > 0L || effectiveCnt > 0) {
+                            entry.wakelockDetails += AppWakelockDetail(wlName, effectiveMs, effectiveCnt)
                         }
                     }
                 }
@@ -857,6 +941,79 @@ class AppUsageCollector(
             byPackage[pkg] = entry
         }
         return RootCheckinResult(statsByPackage = byPackage, batteryRealtimeMs = batteryRealtimeMs)
+    }
+
+    private fun findCheckinTokenIndex(cols: List<String>, token: String): Int {
+        for (i in 6 until cols.size) {
+            if (cols[i] == token) return i
+        }
+        return -1
+    }
+
+    /**
+     * Parses a single line from `dumpsys batterystats`'s `Estimated power use (mAh):` block, e.g.:
+     * `UID u0a124: 4.16 fg: 0.00225 bg: 0.161 fgs: 0.00903 cached: 2.65 ( screen=1.14 cpu=1.30 ... )`
+     */
+    private fun parseEstimatedPowerUseLine(
+        line: String,
+        statsByUid: MutableMap<Int, RootUidStats>
+    ) {
+        val headerMatch = POWER_USE_UID_HEADER_REGEX.find(line) ?: return
+        val uidToken = headerMatch.groupValues[1]
+        val totalMah = headerMatch.groupValues[2].toDoubleOrNull()?.coerceAtLeast(0.0) ?: return
+        val uid = parseBatteryStatsUid(uidToken) ?: return
+        if (uid <= 0) return
+
+        // Inspect only the header portion before the parenthesized component breakdown `(...)`
+        val headerSection = line.substringBefore('(')
+        var fgMah = 0.0
+        var bgMah = 0.0
+        var fgsMah = 0.0
+        var cachedMah = 0.0
+        var hasStateSplit = false
+
+        POWER_USE_STATE_REGEX.findAll(headerSection).forEach { m ->
+            val stateKey = m.groupValues[1]
+            val value = m.groupValues[2].toDoubleOrNull()?.coerceAtLeast(0.0) ?: return@forEach
+            hasStateSplit = true
+            when (stateKey) {
+                "fg" -> fgMah += value
+                "bg" -> bgMah += value
+                "fgs" -> fgsMah += value
+                "cached" -> cachedMah += value
+            }
+        }
+
+        val entry = statsByUid.getOrPut(uid) { RootUidStats(uid) }
+        entry.powerSplitTotalMah = totalMah
+        if (hasStateSplit) {
+            entry.powerSplitAvailable = true
+            entry.powerFgMah = fgMah
+            entry.powerBgMah = bgMah
+            entry.powerFgsMah = fgsMah
+            entry.powerCachedMah = cachedMah
+        }
+    }
+
+    /**
+     * Converts Android `UserHandle.formatUid` tokens (`u0a124`, `u10s1000`, `u0i12`, `u0ai5`, `u0as12`, `1000`)
+     * into numeric Linux UIDs.
+     */
+    private fun parseBatteryStatsUid(token: String): Int? {
+        token.toIntOrNull()?.let { return it }
+        val m = FORMATTED_UID_REGEX.matchEntire(token) ?: return null
+        val userId = m.groupValues[1].toIntOrNull() ?: return null
+        val kind = m.groupValues[2]
+        val offset = m.groupValues[3].toIntOrNull() ?: return null
+        val baseAppId = when (kind) {
+            "a" -> 10_000 + offset
+            "s" -> offset
+            "i" -> 99_000 + offset
+            "ai" -> 90_000 + offset
+            "as" -> 20_000 + offset
+            else -> return null
+        }
+        return userId * 100_000 + baseAppId
     }
 
     private data class RootCheckinResult(
@@ -884,6 +1041,12 @@ class AppUsageCollector(
     private data class RootUidStats(
         val uid: Int,
         var powerMah: Double = 0.0,
+        var powerSplitAvailable: Boolean = false,
+        var powerSplitTotalMah: Double = 0.0,
+        var powerFgMah: Double = 0.0,
+        var powerBgMah: Double = 0.0,
+        var powerFgsMah: Double = 0.0,
+        var powerCachedMah: Double = 0.0,
         var cpuUserMs: Long = 0L,
         var cpuSystemMs: Long = 0L,
         var cpuFgMs: Long = 0L,
@@ -900,9 +1063,18 @@ class AppUsageCollector(
         var syncCount: Int = 0,
         var bgServiceTimeMs: Long = 0L,
         var wakelockTimeMs: Long = 0L,
+        var bgWakelockTimeMs: Long = 0L,
         var wakelockCount: Int = 0,
         val wakelockDetails: MutableList<AppWakelockDetail> = mutableListOf(),
         var rxBytes: Long = 0L,
         var txBytes: Long = 0L
     )
+
+    private companion object {
+        val POWER_USE_UID_HEADER_REGEX =
+            Regex("""UID\s+([0-9a-zA-Z]+):\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)""")
+        val POWER_USE_STATE_REGEX =
+            Regex("""\b(fg|bg|fgs|cached):\s*([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)""")
+        val FORMATTED_UID_REGEX = Regex("""u(\d+)(ai|as|a|s|i)(\d+)""")
+    }
 }
